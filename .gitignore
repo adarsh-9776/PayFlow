@@ -1,0 +1,33 @@
+# Maven and Java build output
+target/
+*.class
+*.log
+*.hprof
+hs_err_pid*
+
+# IDE metadata
+.idea/
+*.iml
+*.ipr
+*.iws
+out/
+.vscode/
+.classpath
+.project
+.settings/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+application-local.properties
+application-local.yml
+application-local.yaml
+*.p12
+*.jks
+*.key
+
+# Operating system metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
