@@ -12,6 +12,10 @@ public interface WalletTransactionRepository extends Repository<WalletTransactio
 
     WalletTransaction save(WalletTransaction transaction);
 
+    WalletTransaction saveAndFlush(WalletTransaction transaction);
+
+    Optional<WalletTransaction> findByPaymentId(UUID paymentId);
+
     Optional<WalletTransaction> findByWalletIdAndIdempotencyKey(UUID walletId, String key);
 
     Page<WalletTransaction> findByWalletIdOrderBySequenceNumberDesc(UUID walletId, Pageable pageable);

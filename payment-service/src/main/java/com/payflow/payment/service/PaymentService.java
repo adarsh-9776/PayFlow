@@ -5,12 +5,14 @@ import com.payflow.payment.dto.PaymentResponse;
 import com.payflow.payment.entity.Payment;
 import com.payflow.payment.entity.Wallet;
 import com.payflow.payment.entity.WalletTransaction;
+import com.payflow.payment.enums.PaymentStatus;
 import com.payflow.payment.exception.IdempotencyConflictException;
 import com.payflow.payment.exception.InvalidPaymentException;
 import com.payflow.payment.exception.PaymentNotFoundException;
 import com.payflow.payment.exception.WalletConflictException;
 import com.payflow.payment.processor.PaymentProcessor;
 import com.payflow.payment.repository.PaymentRepository;
+import com.payflow.payment.repository.RefundRepository;
 import com.payflow.payment.repository.WalletRepository;
 import com.payflow.payment.repository.WalletTransactionRepository;
 import org.springframework.stereotype.Service;
@@ -26,13 +28,15 @@ public class PaymentService {
     private final PaymentProcessor processor;
     private final WalletRepository wallets;
     private final WalletTransactionRepository transactions;
+    private final RefundRepository refunds;
 
     public PaymentService(PaymentRepository payments, PaymentProcessor processor,
-                          WalletRepository wallets, WalletTransactionRepository transactions) {
+                          WalletRepository wallets, WalletTransactionRepository transactions, RefundRepository refunds) {
         this.payments = payments;
         this.processor = processor;
         this.wallets = wallets;
         this.transactions = transactions;
+        this.refunds = refunds;
     }
 
     public record CreationResult(PaymentResponse payment, boolean created) {
@@ -50,7 +54,7 @@ public class PaymentService {
                 || !payment.getCurrency().equals(request.currency())) {
             throw new IdempotencyConflictException();
         }
-        return new CreationResult(PaymentResponse.from(payment), inserted == 1);
+        return new CreationResult(response(payment), inserted == 1);
     }
 
     @Transactional
@@ -71,14 +75,21 @@ public class PaymentService {
         }
         // Run the entity's timestamp callback before building the response.
         payments.flush();
-        return PaymentResponse.from(payment);
+        return PaymentResponse.from(payment, BigDecimal.ZERO, approved);
     }
 
     @Transactional(readOnly = true)
     public PaymentResponse findById(UUID merchantId, UUID id) {
         return payments.findByMerchantIdAndId(merchantId, id)
-                .map(PaymentResponse::from)
+                .map(this::response)
                 .orElseThrow(PaymentNotFoundException::new);
+    }
+
+    private PaymentResponse response(Payment payment) {
+        boolean funded = payment.getStatus() == PaymentStatus.SUCCESS
+                && transactions.findByPaymentId(payment.getId()).isPresent();
+        BigDecimal refunded = funded ? refunds.total(payment.getId()) : BigDecimal.ZERO;
+        return PaymentResponse.from(payment, refunded, funded);
     }
 
     private void validate(CreatePaymentRequest request, String key) {

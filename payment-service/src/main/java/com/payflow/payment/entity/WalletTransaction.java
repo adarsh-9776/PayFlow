@@ -43,6 +43,9 @@ public class WalletTransaction {
     @Column(name = "payment_id")
     private UUID paymentId;
 
+    @Column(name = "refund_id")
+    private UUID refundId;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -77,6 +80,16 @@ public class WalletTransaction {
 
     public UUID getPaymentId() {
         return paymentId;
+    }
+
+    public static WalletTransaction refundCredit(Wallet wallet, Refund refund) {
+        var credit = new WalletTransaction(wallet, WalletTransactionType.CREDIT, refund.getAmount(), null);
+        credit.refundId = refund.getId();
+        return credit;
+    }
+
+    public UUID getRefundId() {
+        return refundId;
     }
 
     public WalletTransactionType getType() {

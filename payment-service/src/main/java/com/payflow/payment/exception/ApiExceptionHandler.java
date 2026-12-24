@@ -1,6 +1,7 @@
 package com.payflow.payment.exception;
 
 import com.payflow.payment.controller.PaymentController;
+import com.payflow.payment.controller.RefundController;
 import com.payflow.payment.controller.WalletController;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -11,7 +12,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
-@RestControllerAdvice(assignableTypes = {PaymentController.class, WalletController.class})
+@RestControllerAdvice(assignableTypes = {PaymentController.class, WalletController.class, RefundController.class})
 public class ApiExceptionHandler {
 
     public record ApiError(int status, String message) {
@@ -54,13 +55,13 @@ public class ApiExceptionHandler {
         return error(HttpStatus.BAD_REQUEST, "Invalid resource ID or query parameter.");
     }
 
-    @ExceptionHandler(PaymentNotFoundException.class)
-    ResponseEntity<ApiError> notFound(PaymentNotFoundException exception) {
+    @ExceptionHandler({PaymentNotFoundException.class, RefundNotFoundException.class})
+    ResponseEntity<ApiError> notFound(RuntimeException exception) {
         return error(HttpStatus.NOT_FOUND, exception.getMessage());
     }
 
-    @ExceptionHandler(IdempotencyConflictException.class)
-    ResponseEntity<ApiError> conflict(IdempotencyConflictException exception) {
+    @ExceptionHandler({IdempotencyConflictException.class, RefundConflictException.class})
+    ResponseEntity<ApiError> conflict(RuntimeException exception) {
         return error(HttpStatus.CONFLICT, exception.getMessage());
     }
 

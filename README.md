@@ -1,8 +1,9 @@
 # PayFlow
 
-PayFlow is a distributed payment processing portfolio project. Phase 1.8
-funds approved payments from the authenticated merchant's wallet in the
-payment currency. Creating a payment neither reserves nor deducts funds.
+PayFlow is a distributed payment processing portfolio project. Phase 1.9
+supports full and partial refunds of wallet-funded payments. An approved
+payment debits the authenticated merchant's wallet in the payment currency.
+Creating a payment neither reserves nor deducts funds.
 The simulator never contacts a payment provider or transfers money.
 
 The root Maven POM manages common build settings. Each future service will
@@ -12,7 +13,7 @@ planned for later phases.
 ## Merchant authentication
 
 Run the development database and service as described below first. Flyway
-must apply V2 before provisioning and V4 before running the integrated workflow. Only GET `/actuator/health` is public.
+must apply V2 before provisioning and V5 before running the integrated workflow. Only GET `/actuator/health` is public.
 All payment and wallet requests require a single `X-API-Key` header. Use synthetic data
 only. Never send card numbers, security codes or bank credentials.
 
@@ -135,7 +136,7 @@ raise the balance above 999999999999999.9999 returns 409. Pages start at zero an
   nonnegative NUMERIC(19,4) balance and UTC timestamps. A unique constraint
   permits one wallet per merchant and currency. Java uses BigDecimal.
 - **History:** Each immutable `wallet_transactions` row has a UUID, wallet
-  foreign key, CREDIT or DEBIT type, amount, resulting balance, request key or payment reference
+  foreign key, CREDIT or DEBIT type, amount, resulting balance, a manual key, payment reference or refund reference,
   and creation time. A database sequence and wallet index order transactions
   even when timestamps coincide. The application exposes no edit or delete
   operation. Database administrators can still change rows.
@@ -193,6 +194,9 @@ Content-Type: application/json
   "amount": 499.9500,
   "currency": "INR",
   "status": "PENDING",
+  "refundedAmount": 0,
+  "remainingRefundableAmount": 0,
+  "refundStatus": "NOT_REFUNDED",
   "createdAt": "2026-12-24T10:00:00Z",
   "updatedAt": "2026-12-24T10:00:00Z"
 }
@@ -255,6 +259,9 @@ Example HTTP 200 response for an approval
   "amount": 499.9500,
   "currency": "INR",
   "status": "SUCCESS",
+  "refundedAmount": 0,
+  "remainingRefundableAmount": 499.9500,
+  "refundStatus": "NOT_REFUNDED",
   "createdAt": "2026-12-24T10:00:00Z",
   "updatedAt": "2026-12-24T10:01:00Z"
 }
@@ -343,6 +350,103 @@ row under PostgreSQL's default read committed isolation. Equal amounts such
 as 10 and 10.00 compare numerically. Matching details return the current
 payment without updating it. Conflicts leave the original record unchanged.
 GET runs in a read-only transaction. The API never returns the key.
+
+## Simulated refunds
+
+Only a successful payment with an original wallet debit can be refunded.
+The payment stays SUCCESS and its original debit remains unchanged.
+Historical standalone successes and unsuccessful payments show zero available
+to refund. The server derives the merchant from Spring Security, the wallet
+from the debit and the currency from the payment. Send only an amount and
+an optional reason. Never include credentials or personal data in either
+the reason or the idempotency key.
+
+| Method and path | Result |
+| --- | --- |
+| POST /api/v1/payments/{paymentId}/refunds | 201 and Location for a new refund, 200 for an equivalent retry |
+| GET /api/v1/payments/{paymentId}/refunds?page=0&size=20 | 200 with items, page, size and totalElements. Newest first with UUID as the tie-breaker. Size ranges from 1 to 100. |
+| GET /api/v1/payments/{paymentId}/refunds/{refundId} | 200 with the original refund |
+
+Invalid input returns 400. Missing or invalid authentication returns 401.
+Missing and foreign resources return 404. Ineligible payments, over-refunds,
+wallet overflow and conflicting retries return 409.
+
+After approving the INR 499.95 example above, return 100 to the original wallet.
+
+```powershell
+$refunds = "$base/$id/refunds"
+$partial = Invoke-RestMethod -Method Post -Uri $refunds -ContentType 'application/json' `
+    -Headers ($headers + @{ 'Idempotency-Key' = 'return-101' }) `
+    -Body '{"amount":100,"reason":"Partial return"}'
+Invoke-RestMethod -Uri "$refunds/$($partial.id)" -Headers $headers
+Invoke-RestMethod -Uri "${refunds}?page=0&size=20" -Headers $headers
+Invoke-RestMethod -Uri "$base/$id" -Headers $headers
+```
+
+Example refund response
+
+```json
+{
+  "id": "2439470e-6737-4247-89c0-d7405c2c2093",
+  "paymentId": "2912a737-283d-4732-8277-8011a8812113",
+  "amount": 100.0000,
+  "currency": "INR",
+  "reason": "Partial return",
+  "createdAt": "2026-12-24T10:02:00Z"
+}
+```
+
+The payment now reports `refundedAmount` of 100, `remainingRefundableAmount`
+of 399.95 and `refundStatus` of PARTIALLY_REFUNDED. Refund the remaining
+399.95 with a new key to reach FULLY_REFUNDED. For a single full refund,
+send the original amount as the first request. Before any refund, the
+derived status is NOT_REFUNDED. Wallet history includes `refundId` only
+on the associated credit.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri $refunds -ContentType 'application/json' `
+    -Headers ($headers + @{ 'Idempotency-Key' = 'return-102' }) `
+    -Body '{"amount":399.95}'
+```
+
+### Refund consistency and interview questions
+
+- **What counts as a retry?** Supply exactly one nonblank Idempotency-Key
+  header per creation request, up to 255 characters without commas.
+  The key is scoped to one payment. Amounts compare numerically, so
+  100 and 100.00000 are equivalent. Positive amounts must fit NUMERIC(19,4)
+  without rounding. Reasons are case-sensitive after trimming, with blank,
+  missing and null treated alike. Trimmed reasons allow up to 255 characters.
+  The reason and key reject any run of 64 hexadecimal characters to avoid
+  storing raw API keys. This conservative rule also rejects legitimate
+  digests and long hexadecimal identifiers. Use a separate short reference.
+  A matching retry returns the original record even after a full refund.
+- **Why lock the payment first?** RefundService locks the owned payment
+  before reading the key and cumulative sum. Competing refunds see committed
+  totals. The service then locks the original wallet. Manual operations lock
+  only the wallet. The insert trigger locks the same payment already held
+  by the service. Direct SQL writers must also lock the payment before
+  changing the wallet. Tests identify the blocking PostgreSQL session.
+- **What does a concurrent payment read show?** The service derives all
+  three refund fields from one sum of committed refunds. A read during a
+  refund may show the previous total until the transaction commits.
+- **What happens on failure?** The immutable refund, wallet credit and linked
+  history entry share one Spring transaction. A flush sends SQL without
+  committing it. A failed insert, wallet overflow or later runtime exception
+  rolls back all three changes. The original payment remains unchanged.
+- **Which rules does PostgreSQL enforce?** At the default READ COMMITTED
+  isolation level, the V5 insert trigger locks the payment before checking
+  the refund sum. It rejects inserts at other isolation levels because the
+  check relies on a fresh snapshot after a lock wait. The service requests
+  READ COMMITTED when starting a refund transaction. The credit trigger
+  checks the original wallet, merchant,
+  currency and amount. Unique references allow at most one credit per refund.
+  The service ensures a credit is actually written. Direct SQL can bypass
+  application immutability, alter historical rows or omit the credit. The
+  insert check does not protect arbitrary updates or deletes.
+- **Can this reverse a bank charge?** No. This synchronous simulation only
+  changes local records. A remote refund needs provider idempotency, durable
+  attempts and reconciliation outside the database lock window.
 
 ## Payment domain and persistence
 
@@ -477,9 +581,19 @@ Existing manual entries retain their keys
 and omit `paymentId` in responses. Historical standalone successes remain
 unchanged with no retroactive debit. Pending payments processed after
 migration use the wallet workflow.
+
+V5 adds `refunds`. Its payment UUID references both the payment and the
+unique debit in wallet history. A unique payment and key pair protects
+retries. The history index orders each payment's refunds by creation time
+and UUID. The updated source constraint permits exactly one of a manual
+key, a debit's payment UUID or a credit's unique refund UUID. V4 debit
+validation remains active. A Testcontainers upgrade test preserves manual
+entries, the original debit, balances and standalone payments before
+applying a partial refund to a payment funded under V4.
+
 Flyway records migrations in `public.flyway_schema_history`. Starting the service
 against an existing development database applies any pending migrations.
 Add the next migration under `payment-service/src/main/resources/db/migration/`
-using the pattern `V5__description.sql`. Leave applied migrations intact.
+using the pattern `V6__description.sql`. Leave applied migrations intact.
 Hibernate uses `ddl-auto=validate` to check mappings after Flyway runs.
 It does not create or update tables.
