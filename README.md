@@ -1,10 +1,11 @@
 # PayFlow
 
-PayFlow is a distributed payment processing portfolio project. Phase 1.9
-supports full and partial refunds of wallet-funded payments. An approved
+PayFlow is a distributed payment processing portfolio project. Phase 1.10
+adds synchronous transfers between simulated merchant wallets. The service
+also supports full and partial refunds of wallet-funded payments. An approved
 payment debits the authenticated merchant's wallet in the payment currency.
 Creating a payment neither reserves nor deducts funds.
-The simulator never contacts a payment provider or transfers money.
+The simulator never contacts a payment provider or moves real money.
 
 The root Maven POM manages common build settings. Each future service will
 have its own module and executable JAR. Kafka events and Redis caching are
@@ -13,7 +14,7 @@ planned for later phases.
 ## Merchant authentication
 
 Run the development database and service as described below first. Flyway
-must apply V2 before provisioning and V5 before running the integrated workflow. Only GET `/actuator/health` is public.
+must apply V2 before provisioning and V6 before running the integrated workflow. Only GET `/actuator/health` is public.
 All payment and wallet requests require a single `X-API-Key` header. Use synthetic data
 only. Never send card numbers, security codes or bank credentials.
 
@@ -136,7 +137,7 @@ raise the balance above 999999999999999.9999 returns 409. Pages start at zero an
   nonnegative NUMERIC(19,4) balance and UTC timestamps. A unique constraint
   permits one wallet per merchant and currency. Java uses BigDecimal.
 - **History:** Each immutable `wallet_transactions` row has a UUID, wallet
-  foreign key, CREDIT or DEBIT type, amount, resulting balance, a manual key, payment reference or refund reference,
+  foreign key, CREDIT or DEBIT type, amount, resulting balance, a manual key or a payment, refund or transfer reference,
   and creation time. A database sequence and wallet index order transactions
   even when timestamps coincide. The application exposes no edit or delete
   operation. Database administrators can still change rows.
@@ -150,6 +151,111 @@ raise the balance above 999999999999999.9999 returns 409. Pages start at zero an
 - **Atomicity:** The balance update and history insert share one transaction.
   Flushing SQL is not a commit. If history insertion fails, both changes roll
   back. The test suite verifies this with a temporary PostgreSQL constraint.
+
+## Simulated wallet transfers
+
+Use two different test merchants with wallets in the same currency. Each
+merchant uses its own API key. The receiver shares only its wallet UUID
+with the sender outside the application. There is no public lookup endpoint.
+The sender must already have enough simulated funds.
+
+| Method and path | Result |
+| --- | --- |
+| POST /api/v1/wallets/{walletId}/transfers | 201 with Location for a new transfer, 200 for an equivalent retry |
+| GET /api/v1/wallets/{walletId}/transfers?page=0&size=20 | 200 with incoming and outgoing items, page, size and totalElements |
+| GET /api/v1/wallets/{walletId}/transfers/{transferId} | 200 for a transfer involving the owned wallet |
+
+Use the sender's wallet URL and headers from the wallet example. The
+following optional example changes the balance. Use separate test wallets
+if you want to reproduce the exact balances in the payment example.
+
+```powershell
+$receiverId = [guid](Read-Host 'Receiver wallet UUID')
+$body = @{ receiverWalletId = $receiverId; amount = 12.3456 } | ConvertTo-Json
+$transfer = Invoke-RestMethod -Method Post -Uri "$url/transfers" -ContentType 'application/json' `
+    -Headers ($headers + @{ 'Idempotency-Key' = 'send-101' }) -Body $body
+Invoke-RestMethod -Uri "$url/transfers/$($transfer.id)" -Headers $headers
+Invoke-RestMethod -Uri "$url/transfers?page=0&size=20" -Headers $headers
+Invoke-RestMethod -Uri "$url/transactions" -Headers $headers
+```
+
+Example response
+
+```json
+{
+  "id": "fd1c6210-974d-4b59-b51b-52082864a147",
+  "senderWalletId": "17b0a725-13eb-4868-80cd-a2584054bd73",
+  "receiverWalletId": "b7f8fb81-3a11-41ca-877e-993e22a7b890",
+  "amount": 12.3456,
+  "currency": "INR",
+  "createdAt": "2026-12-24T11:00:00Z"
+}
+```
+
+The receiver can use its own wallet ID in both GET paths. Each participant
+sees the transfer identifiers, amount, currency and time. Only the owner
+can read a wallet's balance and its transaction history. Both history
+entries include the same `transferId` and their own resulting balance.
+Transfer pages start at zero, allow sizes 1–100 and sort by creation time
+descending, then UUID descending.
+
+Invalid amounts, malformed input and invalid keys return 400. Missing or
+invalid authentication returns 401. Missing wallets, unowned wallet paths
+and unrelated transfers return 404. Insufficient funds, receiver overflow,
+self-transfers, currency mismatches and conflicting retries return 409.
+Unexpected failures return a generic 500.
+
+For authenticated requests, malformed or missing receiver IDs and invalid
+amounts return 400 before retry matching. A missing or foreign sender returns
+404 and a self-transfer returns 409. For any other valid receiver UUID, a
+changed destination with an existing key returns 409 even if that destination
+does not exist. A new key with a missing destination returns 404. An
+equivalent retry returns the original result even after later spending.
+
+### Workflow and interview questions
+
+1. WalletController takes the merchant UUID from Spring Security. The body
+   supplies only `receiverWalletId` and `amount`. WalletTransferService checks
+   sender ownership without loading a balance into the persistence context.
+2. One ordered PostgreSQL query locks both wallets with FOR UPDATE. The
+   service refreshes both managed entities under the locks, verifies sender
+   ownership again and checks the sender's key. This avoids reusing balances
+   cached before another writer committed.
+3. For a new transfer, validate the receiver, currency and distinct owners.
+   Subtract the exact amount from the sender and add it to the receiver.
+   Java BigDecimal and NUMERIC(19,4) preserve four decimal places without
+   rounding requests. No fees or currency conversions apply.
+4. Flush the balances, save the immutable transfer, then write one sender
+   debit and one receiver credit. Spring's default REQUIRED propagation keeps
+   all writes in one transaction. A failure at any step rolls back both
+   wallets, the transfer and the history. Only completed transfers remain.
+
+The service requests PostgreSQL READ COMMITTED when starting a transaction.
+After a lock wait, the retry lookup sees the previous writer's commit.
+When joining an existing transaction, the caller controls isolation and
+any earlier locks. Use READ COMMITTED and avoid taking wallet locks out of
+order. At stronger isolation levels a concurrent write may instead cause
+a serialization failure requiring a retry of the entire transaction.
+
+- **Why sort UUIDs?** A to B and B to A both lock the lower PostgreSQL UUID
+  first. Other operations lock one wallet, sometimes after a payment lock.
+  Transfers never request a payment lock. V6 validation reads only wallet
+  and transfer data. Tests use PostgreSQL blocking session IDs and verify
+  that the higher wallet remains available while both directions wait.
+- **What makes a retry equivalent?** Exactly one nonblank Idempotency-Key
+  of at most 255 characters is required. Commas and runs of 64 hexadecimal
+  characters are rejected, including legitimate digests. Within a sender
+  wallet, the same key, receiver and numeric amount return the original
+  result. For example, 12.3456 and 12.34560 match. A changed receiver or
+  amount conflicts. Manual entries use a separate key namespace.
+- **How is money conserved?** For balances of 20 and 5, sending 12.3456
+  leaves 7.6544 and 17.3456. The total stays 25. The service applies both
+  balance changes and both history writes. Database constraints alone cannot
+  guarantee conservation if a privileged writer bypasses the service.
+- **What remains outside the simulation?** No external settlement, identity
+  verification of the recipient, fraud checks or real bank transfers occur.
+  Confirm the destination UUID before sending. Lock ordering reduces
+  deadlock risk but does not eliminate contention or cover arbitrary SQL.
 
 ## Payment API
 
@@ -591,9 +697,18 @@ validation remains active. A Testcontainers upgrade test preserves manual
 entries, the original debit, balances and standalone payments before
 applying a partial refund to a payment funded under V4.
 
+V6 adds `wallet_transfers` with two wallet foreign keys, separate sender
+and receiver history indexes and a unique sender wallet and key pair.
+The source check now accepts a transfer UUID as a fourth exclusive source.
+The unique transfer and direction pair allows at most one debit and one
+credit. Triggers validate distinct owners, matching currency, exact amount
+and the wallet for each direction. Existing payment and refund triggers
+remain active. A populated V5 upgrade test checks that balances and
+manual, payment and refund entries survive without retroactive transfers.
+
 Flyway records migrations in `public.flyway_schema_history`. Starting the service
 against an existing development database applies any pending migrations.
 Add the next migration under `payment-service/src/main/resources/db/migration/`
-using the pattern `V6__description.sql`. Leave applied migrations intact.
+using the pattern `V7__description.sql`. Leave applied migrations intact.
 Hibernate uses `ddl-auto=validate` to check mappings after Flyway runs.
 It does not create or update tables.

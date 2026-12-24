@@ -1,5 +1,6 @@
 package com.payflow.payment.controller;
 
+import com.payflow.payment.dto.TransferDtos;
 import com.payflow.payment.dto.WalletDtos.BalanceRequest;
 import com.payflow.payment.dto.WalletDtos.CreateRequest;
 import com.payflow.payment.dto.WalletDtos.HistoryResponse;
@@ -8,6 +9,7 @@ import com.payflow.payment.dto.WalletDtos.WalletResponse;
 import com.payflow.payment.enums.WalletTransactionType;
 import com.payflow.payment.exception.InvalidWalletException;
 import com.payflow.payment.service.WalletService;
+import com.payflow.payment.service.WalletTransferService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
@@ -29,9 +31,11 @@ import java.util.UUID;
 public class WalletController {
 
     private final WalletService wallets;
+    private final WalletTransferService transfers;
 
-    public WalletController(WalletService wallets) {
+    public WalletController(WalletService wallets, WalletTransferService transfers) {
         this.wallets = wallets;
+        this.transfers = transfers;
     }
 
     @PostMapping
@@ -58,6 +62,33 @@ public class WalletController {
                                      @Valid @RequestBody BalanceRequest request,
                                      @RequestHeader HttpHeaders headers) {
         return wallets.changeBalance(merchantId, id, WalletTransactionType.DEBIT, request, idempotencyKey(headers));
+    }
+
+    @PostMapping("/{walletId}/transfers")
+    public ResponseEntity<TransferDtos.TransferResponse> transfer(@AuthenticationPrincipal UUID merchantId,
+                                                                 @PathVariable UUID walletId,
+                                                                 @RequestBody TransferDtos.CreateRequest request,
+                                                                 @RequestHeader HttpHeaders headers) {
+        var result = transfers.create(merchantId, walletId, request, idempotencyKey(headers));
+        if (result.created()) {
+            URI location = URI.create("/api/v1/wallets/" + walletId + "/transfers/" + result.transfer().id());
+            return ResponseEntity.created(location).body(result.transfer());
+        }
+        return ResponseEntity.ok(result.transfer());
+    }
+
+    @GetMapping("/{walletId}/transfers")
+    public TransferDtos.HistoryResponse transfers(@AuthenticationPrincipal UUID merchantId,
+                                                   @PathVariable UUID walletId,
+                                                   @RequestParam(defaultValue = "0") int page,
+                                                   @RequestParam(defaultValue = "20") int size) {
+        return transfers.history(merchantId, walletId, page, size);
+    }
+
+    @GetMapping("/{walletId}/transfers/{transferId}")
+    public TransferDtos.TransferResponse getTransfer(@AuthenticationPrincipal UUID merchantId,
+                                                     @PathVariable UUID walletId, @PathVariable UUID transferId) {
+        return transfers.get(merchantId, walletId, transferId);
     }
 
     private String idempotencyKey(HttpHeaders headers) {

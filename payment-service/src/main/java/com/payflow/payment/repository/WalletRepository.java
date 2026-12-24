@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -26,6 +27,12 @@ public interface WalletRepository extends Repository<Wallet, UUID> {
     Optional<Wallet> findByCurrencyForUpdate(UUID merchantId, String currency);
 
     Optional<Wallet> findByMerchantIdAndId(UUID merchantId, UUID id);
+
+    boolean existsByMerchantIdAndId(UUID merchantId, UUID id);
+
+    // Both transfer directions acquire locks in PostgreSQL UUID order.
+    @Query(value = "select * from wallets where id in (:sender, :receiver) order by id for update", nativeQuery = true)
+    List<Wallet> lockForTransfer(UUID sender, UUID receiver);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select w from Wallet w where w.merchantId = :merchantId and w.id = :id")

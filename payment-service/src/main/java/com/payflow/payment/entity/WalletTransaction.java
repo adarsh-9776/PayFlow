@@ -46,6 +46,9 @@ public class WalletTransaction {
     @Column(name = "refund_id")
     private UUID refundId;
 
+    @Column(name = "transfer_id")
+    private UUID transferId;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -90,6 +93,18 @@ public class WalletTransaction {
 
     public UUID getRefundId() {
         return refundId;
+    }
+
+    public static WalletTransaction transferEntry(Wallet wallet, WalletTransfer transfer) {
+        WalletTransactionType type = wallet.getId().equals(transfer.getSenderWalletId())
+                ? WalletTransactionType.DEBIT : WalletTransactionType.CREDIT;
+        var entry = new WalletTransaction(wallet, type, transfer.getAmount(), null);
+        entry.transferId = transfer.getId();
+        return entry;
+    }
+
+    public UUID getTransferId() {
+        return transferId;
     }
 
     public WalletTransactionType getType() {

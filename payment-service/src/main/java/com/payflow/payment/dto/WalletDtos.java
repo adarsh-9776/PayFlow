@@ -46,11 +46,12 @@ public final class WalletDtos {
     public record TransactionResponse(UUID id, UUID walletId, WalletTransactionType type, BigDecimal amount,
                                       BigDecimal resultingBalance, Instant createdAt,
                                       @JsonInclude(JsonInclude.Include.NON_NULL) UUID paymentId,
-                                      @JsonInclude(JsonInclude.Include.NON_NULL) UUID refundId) {
+                                      @JsonInclude(JsonInclude.Include.NON_NULL) UUID refundId,
+                                      @JsonInclude(JsonInclude.Include.NON_NULL) UUID transferId) {
         public static TransactionResponse from(WalletTransaction transaction) {
             return new TransactionResponse(transaction.getId(), transaction.getWalletId(), transaction.getType(),
                     transaction.getAmount(), transaction.getResultingBalance(), transaction.getCreatedAt(),
-                    transaction.getPaymentId(), transaction.getRefundId());
+                    transaction.getPaymentId(), transaction.getRefundId(), transaction.getTransferId());
         }
     }
 
