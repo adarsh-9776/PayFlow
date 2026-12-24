@@ -29,12 +29,12 @@ public class PaymentService {
     }
 
     @Transactional
-    public CreationResult create(CreatePaymentRequest request, String key) {
+    public CreationResult create(UUID merchantId, CreatePaymentRequest request, String key) {
         validate(request, key);
-        int inserted = payments.insertIfAbsent(request.merchantId(), request.amount(), request.currency(), key);
+        int inserted = payments.insertIfAbsent(merchantId, request.amount(), request.currency(), key);
 
         // A separate read sees the winning transaction after a concurrent insert commits.
-        Payment payment = payments.findByMerchantIdAndIdempotencyKey(request.merchantId(), key)
+        Payment payment = payments.findByMerchantIdAndIdempotencyKey(merchantId, key)
                 .orElseThrow();
         if (payment.getAmount().compareTo(request.amount()) != 0
                 || !payment.getCurrency().equals(request.currency())) {
@@ -44,8 +44,8 @@ public class PaymentService {
     }
 
     @Transactional
-    public PaymentResponse process(UUID id) {
-        Payment payment = payments.findByIdForUpdate(id).orElseThrow(PaymentNotFoundException::new);
+    public PaymentResponse process(UUID merchantId, UUID id) {
+        Payment payment = payments.findForUpdate(merchantId, id).orElseThrow(PaymentNotFoundException::new);
         payment.startProcessing();
         boolean approved = processor.process(payment);
         payment.finishProcessing(approved);
@@ -55,8 +55,8 @@ public class PaymentService {
     }
 
     @Transactional(readOnly = true)
-    public PaymentResponse findById(UUID id) {
-        return payments.findById(id)
+    public PaymentResponse findById(UUID merchantId, UUID id) {
+        return payments.findByMerchantIdAndId(merchantId, id)
                 .map(PaymentResponse::from)
                 .orElseThrow(PaymentNotFoundException::new);
     }
@@ -64,9 +64,6 @@ public class PaymentService {
     private void validate(CreatePaymentRequest request, String key) {
         if (key == null || key.isBlank() || key.length() > 255) {
             throw new InvalidPaymentException("Idempotency-Key must contain 1 to 255 nonblank characters.");
-        }
-        if (request.merchantId() == null) {
-            throw new InvalidPaymentException("merchantId is required.");
         }
         BigDecimal amount = request.amount();
         if (amount == null || amount.signum() <= 0 || amount.precision() - (long) amount.scale() > 15

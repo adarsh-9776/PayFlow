@@ -1,25 +1,80 @@
 # PayFlow
 
-PayFlow is a distributed payment processing portfolio project. Phase 1.5
-supports creating, retrieving and simulating the processing of payment records.
+PayFlow is a distributed payment processing portfolio project. Phase 1.6
+authenticates merchants with API keys and restricts payment creation,
+retrieval and simulated processing to the authenticated merchant.
 The simulator never contacts a payment provider or transfers money.
 
 The root Maven POM manages common build settings. Each future service will
 have its own module and executable JAR. Kafka events and Redis caching are
 planned for later phases.
 
-## Payment API
+## Merchant authentication
 
-Run the service as described below. The base URL is `http://127.0.0.1:8081`.
-This local API has no authentication or authorization. A supplied merchant ID
-is untrusted input used to scope keys. It does not establish ownership.
-Anyone who can reach the API and knows a payment UUID can retrieve it or
-process it while pending. Use synthetic data only. Never send card numbers,
-security codes, bank credentials or other financial secrets.
+Run the development database and service as described below first. Flyway
+must apply V2 before provisioning. Only GET `/actuator/health` is public.
+All payment requests require a single `X-API-Key` header. Use synthetic data
+only. Never send card numbers, security codes or bank credentials.
+
+### Provision a local test merchant
+
+In a separate PowerShell 7.2+ terminal at the repository root, run this block
+once. It generates 32 random bytes as lowercase hexadecimal text, hashes that
+text with SHA-256 and sends only the digest to PostgreSQL. It requires local
+Docker administrator access. Do not print the header variable, enable HTTP
+tracing or put keys in URLs, source files, command arguments or Git.
+
+```powershell
+$base = 'http://127.0.0.1:8081/api/v1/payments'
+$headers = & {
+    $bytes = [System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+    $key = [Convert]::ToHexString($bytes).ToLowerInvariant()
+    $digest = [System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes($key))
+    $hash = [Convert]::ToHexString($digest).ToLowerInvariant()
+    "INSERT INTO merchant_api_keys (key_hash) VALUES ('$hash');" |
+        docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' |
+        Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Merchant provisioning failed.' }
+    @{ 'X-API-Key' = $key }
+}
+```
+
+Keep this client terminal open for the examples. Closing it discards the
+local key. Running the block again creates a different merchant. For access
+across sessions, use a trusted secret manager. An administrator can replace
+the digest for a verified merchant UUID to rotate the key or delete the key
+row to revoke access on subsequent requests. There is no public enrollment
+endpoint. Existing V1 payments are never automatically assigned to a key.
+
+### Security architecture and limitations
+
+Spring Security runs a stateless filter before the payment controller.
+`MerchantAuthenticationManager` looks up the digest and returns a UUID
+principal with the merchant role and no credentials. This fast digest is
+for high-entropy machine-generated keys only. Never use human passwords.
+There is one key per merchant. The controller passes the authenticated ID
+to the service. Repository queries scope reads and row locks to both IDs.
+A merchant ID supplied in JSON cannot change ownership.
+
+Local HTTP is restricted to loopback. Anyone possessing a valid key can
+act as that merchant. Use TLS before any network deployment. Rate limiting,
+automatic key expiry, automated key rotation, production HTTPS configuration
+and production auditing are outside this phase. Rotation replaces the digest
+for the same merchant in a single update. Verify the affected row count and
+switch clients to the new key. Revocation does not cancel in-flight requests.
+Closing the client shell alone does not revoke the key.
+
+There is no merchant foreign key on `payments.merchant_id`. The key table
+stores credentials, not a merchant registry. Removing a credential leaves
+payment history intact. Never assign an existing merchant UUID to another
+merchant. Keep the API key separate from all other request data, especially
+the idempotency key, which is stored with the payment.
+
+## Payment API
 
 ### Create a payment
 
-Send a merchant UUID, a positive decimal amount and a three-letter uppercase
+Send a positive decimal amount and a three-letter uppercase
 currency code. Supply a nonblank `Idempotency-Key` header of up to 255 characters.
 The server generates the payment ID, status and timestamps.
 
@@ -27,13 +82,22 @@ The server generates the payment ID, status and timestamps.
 POST /api/v1/payments HTTP/1.1
 Host: 127.0.0.1:8081
 Content-Type: application/json
+X-API-Key: <merchant-api-key>
 Idempotency-Key: order-101
 
 {
-  "merchantId": "b6cae906-9783-4cd1-baea-26f30aece320",
   "amount": 499.95,
   "currency": "INR"
 }
+```
+
+In the client terminal, create a payment and retain its ID.
+
+```powershell
+$payment = Invoke-RestMethod -Method Post -Uri $base -ContentType 'application/json' `
+    -Headers ($headers + @{ 'Idempotency-Key' = 'order-101' }) `
+    -Body '{"amount":499.95,"currency":"INR"}'
+$id = $payment.id
 ```
 
 Example response
@@ -60,15 +124,17 @@ Use the ID returned by POST. A successful GET returns HTTP 200 with the
 same payment representation shown above.
 
 ```powershell
-curl.exe -i http://127.0.0.1:8081/api/v1/payments/2912a737-283d-4732-8277-8011a8812113
+Invoke-RestMethod -Uri "$base/$id" -Headers $headers
 ```
 
 | Status | Meaning |
 | --- | --- |
 | 201 | A new record was created. |
 | 200 | GET found the payment or POST repeated an equivalent request. |
-| 400 | The key, JSON body, UUID, amount or currency is invalid. |
-| 404 | The requested payment does not exist. |
+| 400 | The idempotency key, JSON body, UUID, amount or currency is invalid. |
+| 401 | The API key is missing, duplicated, malformed, unknown or revoked. |
+| 403 | An authenticated merchant requested a forbidden route. |
+| 404 | The payment is missing or belongs to another merchant. |
 | 409 | The same merchant and key were used with a different amount or currency. |
 | 415 | The request content type is unsupported. Use application/json. |
 
@@ -87,7 +153,7 @@ Send `POST /api/v1/payments/{id}/process` with the UUID returned by creation.
 Do not send a body. The payment ID identifies the operation.
 
 ```powershell
-curl.exe -i -X POST http://127.0.0.1:8081/api/v1/payments/2912a737-283d-4732-8277-8011a8812113/process
+Invoke-RestMethod -Method Post -Uri "$base/$id/process" -Headers $headers
 ```
 
 Example HTTP 200 response for an approval
@@ -114,7 +180,8 @@ Close that shell to discard the override. Clients cannot select the outcome.
 | --- | --- |
 | Simulation completed with SUCCESS or FAILED | 200 |
 | Malformed payment ID or unexpected request body | 400 |
-| Payment does not exist | 404 |
+| Missing or invalid API key | 401 |
+| Payment does not exist or belongs to another merchant | 404 |
 | Payment is no longer PENDING | 409 |
 | Unexpected processor error, transaction rolled back | 500 |
 
@@ -211,8 +278,9 @@ PostgreSQL 17.12 database (`payment_test`) on a Docker-assigned port.
 The tests verify startup, migration history, payment storage, merchant
 lookups and constraints. Repository tests flush writes to PostgreSQL and
 roll back each test transaction. API tests use a random loopback port and
-unique merchant IDs to exercise HTTP requests, retries, concurrent inserts
-and committed PostgreSQL rows. No development database or local credentials
+random test keys to exercise authentication, merchant isolation, HTTP
+requests, retries, concurrent inserts and committed PostgreSQL rows.
+No development database or local credentials
 are required.
 
 Run `.\mvnw.cmd -pl payment-service "-Dtest=PaymentLifecycleTests,PaymentProcessingTests" test`
@@ -271,10 +339,11 @@ the volume. Restart with the same Compose up command.
 
 ## Schema migrations
 
-Flyway runs on application startup. It applies `V1__create_payments.sql`
-and records the result in `public.flyway_schema_history`. Starting the service
+Flyway runs on application startup. V1 creates payments. V2 creates
+`merchant_api_keys` with a merchant UUID and a unique SHA-256 digest.
+Flyway records migrations in `public.flyway_schema_history`. Starting the service
 against an existing development database applies any pending migrations.
 Add the next migration under `payment-service/src/main/resources/db/migration/`
-using the pattern `V2__description.sql`. Leave applied migrations intact.
+using the pattern `V3__description.sql`. Leave applied migrations intact.
 Hibernate uses `ddl-auto=validate` to check mappings after Flyway runs.
 It does not create or update tables.

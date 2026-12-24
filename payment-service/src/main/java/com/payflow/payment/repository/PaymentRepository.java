@@ -23,8 +23,10 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     int insertIfAbsent(UUID merchantId, BigDecimal amount, String currency, String key);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select p from Payment p where p.id = :id")
-    Optional<Payment> findByIdForUpdate(UUID id);
+    @Query("select p from Payment p where p.merchantId = :merchantId and p.id = :id")
+    Optional<Payment> findForUpdate(UUID merchantId, UUID id);
+
+    Optional<Payment> findByMerchantIdAndId(UUID merchantId, UUID id);
 
     List<Payment> findByMerchantId(UUID merchantId);
 

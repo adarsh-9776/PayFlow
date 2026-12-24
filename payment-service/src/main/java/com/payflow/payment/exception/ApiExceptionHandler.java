@@ -22,7 +22,7 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     ResponseEntity<ApiError> invalidBody() {
-        return error(HttpStatus.BAD_REQUEST, "Provide a valid JSON body with merchantId, amount and currency.");
+        return error(HttpStatus.BAD_REQUEST, "Provide a valid JSON body with amount and currency.");
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)

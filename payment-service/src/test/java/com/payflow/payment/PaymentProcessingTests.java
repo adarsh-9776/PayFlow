@@ -49,6 +49,7 @@ class PaymentProcessingTests {
     private final PaymentRepository payments;
     private final JdbcTemplate jdbc;
     private final SimulatedPaymentProcessor processor;
+    private final TestMerchant merchant;
 
     PaymentProcessingTests(Environment environment, PaymentRepository payments, JdbcTemplate jdbc,
                            SimulatedPaymentProcessor processor) {
@@ -56,6 +57,7 @@ class PaymentProcessingTests {
         this.payments = payments;
         this.jdbc = jdbc;
         this.processor = processor;
+        this.merchant = new TestMerchant(jdbc);
     }
 
     @ParameterizedTest
@@ -151,7 +153,7 @@ class PaymentProcessingTests {
     }
 
     private Payment createPayment() {
-        return payments.saveAndFlush(new Payment(UUID.randomUUID(), new BigDecimal("123.4567"), "INR", "order-1"));
+        return payments.saveAndFlush(new Payment(merchant.id, new BigDecimal("123.4567"), "INR", "order-1"));
     }
 
     private HttpResponse<String> process(UUID id) throws Exception {
@@ -160,6 +162,7 @@ class PaymentProcessingTests {
 
     private HttpResponse<String> send(String id, String body) throws Exception {
         var request = HttpRequest.newBuilder(URI.create(endpoint + id + "/process"))
+                .header("X-API-Key", merchant.key)
                 .timeout(Duration.ofSeconds(30))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
