@@ -1,0 +1,21 @@
+name: payflow
+services:
+  postgres:
+    image: postgres:17.12
+    environment:
+      POSTGRES_DB: payment_service
+      POSTGRES_USER: ${PAYFLOW_DB_USER:?Set PAYFLOW_DB_USER}
+      POSTGRES_PASSWORD: ${PAYFLOW_DB_PASSWORD:?Set PAYFLOW_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:${PAYFLOW_DB_PORT:-15432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  postgres_data:
