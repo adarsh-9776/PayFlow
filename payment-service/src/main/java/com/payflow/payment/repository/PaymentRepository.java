@@ -2,12 +2,23 @@ package com.payflow.payment.repository;
 
 import com.payflow.payment.entity.Payment;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 public interface PaymentRepository extends JpaRepository<Payment, UUID> {
+
+    @Modifying
+    @Query(value = """
+            INSERT INTO payments (id, merchant_id, amount, currency, status, idempotency_key, created_at, updated_at)
+            VALUES (gen_random_uuid(), :merchantId, :amount, :currency, 'PENDING', :key, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ON CONFLICT (merchant_id, idempotency_key) DO NOTHING
+            """, nativeQuery = true)
+    int insertIfAbsent(UUID merchantId, BigDecimal amount, String currency, String key);
 
     List<Payment> findByMerchantId(UUID merchantId);
 
