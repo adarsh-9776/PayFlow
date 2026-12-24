@@ -1,8 +1,8 @@
 # PayFlow
 
-PayFlow is a distributed payment processing portfolio project. Phase 1.6
-authenticates merchants with API keys and restricts payment creation,
-retrieval and simulated processing to the authenticated merchant.
+PayFlow is a distributed payment processing portfolio project. Phase 1.7
+adds simulated merchant wallets with credit, debit and balance history.
+Wallet balances are independent of payment creation and processing.
 The simulator never contacts a payment provider or transfers money.
 
 The root Maven POM manages common build settings. Each future service will
@@ -12,8 +12,8 @@ planned for later phases.
 ## Merchant authentication
 
 Run the development database and service as described below first. Flyway
-must apply V2 before provisioning. Only GET `/actuator/health` is public.
-All payment requests require a single `X-API-Key` header. Use synthetic data
+must apply V2 before provisioning and V3 before wallet use. Only GET `/actuator/health` is public.
+All payment and wallet requests require a single `X-API-Key` header. Use synthetic data
 only. Never send card numbers, security codes or bank credentials.
 
 ### Provision a local test merchant
@@ -64,11 +64,91 @@ for the same merchant in a single update. Verify the affected row count and
 switch clients to the new key. Revocation does not cancel in-flight requests.
 Closing the client shell alone does not revoke the key.
 
-There is no merchant foreign key on `payments.merchant_id`. The key table
+There is no merchant foreign key on payments or wallets. The key table
 stores credentials, not a merchant registry. Removing a credential leaves
 payment history intact. Never assign an existing merchant UUID to another
 merchant. Keep the API key separate from all other request data, especially
-the idempotency key, which is stored with the payment.
+the idempotency key, which is stored with the payment or wallet transaction.
+
+## Simulated wallet API
+
+**Local simulation only. Never expose this credit endpoint as an unrestricted
+funding endpoint in a real financial system.** Any authenticated merchant
+can credit its own simulated wallet. No deposit, settlement, bank transfer
+or currency conversion takes place. A real credit would require independent
+funding verification and authorization.
+
+Use the client terminal and `$headers` from the provisioning instructions.
+The authenticated merchant owns the wallet. Requests for missing and foreign
+wallets return the same 404 response. Missing or invalid API keys return 401.
+
+| Method and path | Result |
+| --- | --- |
+| POST /api/v1/wallets | 201 with a zero balance and a Location header. Duplicate currency returns 409. |
+| GET /api/v1/wallets/{id} | 200 with the current wallet and balance |
+| POST /api/v1/wallets/{id}/credit | 200 with the recorded credit |
+| POST /api/v1/wallets/{id}/debit | 200 with the recorded debit. Insufficient funds return 409. |
+| GET /api/v1/wallets/{id}/transactions?page=0&size=20 | 200 with items, page, size and totalElements |
+
+```powershell
+$wallets = 'http://127.0.0.1:8081/api/v1/wallets'
+$wallet = Invoke-RestMethod -Method Post -Uri $wallets -Headers $headers `
+    -ContentType 'application/json' -Body '{"currency":"INR"}'
+$url = "$wallets/$($wallet.id)"
+Invoke-RestMethod -Method Post -Uri "$url/credit" -ContentType 'application/json' `
+    -Headers ($headers + @{ 'Idempotency-Key' = 'credit-101' }) `
+    -Body '{"amount":100.25,"currency":"INR"}'
+Invoke-RestMethod -Method Post -Uri "$url/debit" -ContentType 'application/json' `
+    -Headers ($headers + @{ 'Idempotency-Key' = 'debit-101' }) `
+    -Body '{"amount":25,"currency":"INR"}'
+Invoke-RestMethod -Uri $url -Headers $headers
+Invoke-RestMethod -Uri "$url/transactions?page=0&size=20" -Headers $headers
+```
+
+Example debit response
+
+```json
+{
+  "id": "97a7aa7d-b852-48f3-a527-3119ce0ed0bb",
+  "walletId": "17b0a725-13eb-4868-80cd-a2584054bd73",
+  "type": "DEBIT",
+  "amount": 25.0000,
+  "resultingBalance": 75.2500,
+  "createdAt": "2026-12-24T11:12:13Z"
+}
+```
+
+Credit and debit require exactly one nonblank `Idempotency-Key` header of up to 255 characters.
+Use a new key for each intended operation. Amounts must be positive with at
+most 15 integer and 4 meaningful fractional digits. Extra trailing zeros
+are accepted without rounding. Currency must match the wallet's
+three uppercase letters. Invalid input returns 400. A valid credit that would
+raise the balance above 999999999999999.9999 returns 409. Pages start at zero and sizes range from
+1 to 100. History is newest first. New inserts can shift offset-based pages.
+
+### Wallet architecture and interview concepts
+
+- **Layering:** WalletController validates request DTOs and takes the merchant
+  UUID from Spring Security. WalletService owns transaction boundaries.
+  Wallet exposes controlled credit and debit methods. Repositories handle SQL.
+- **Constraints:** V3 creates `wallets` with a UUID, merchant UUID, currency,
+  nonnegative NUMERIC(19,4) balance and UTC timestamps. A unique constraint
+  permits one wallet per merchant and currency. Java uses BigDecimal.
+- **History:** Each immutable `wallet_transactions` row has a UUID, wallet
+  foreign key, CREDIT or DEBIT type, amount, resulting balance, request key
+  and creation time. A database sequence and wallet index order transactions
+  even when timestamps coincide. The application exposes no edit or delete
+  operation. Database administrators can still change rows.
+- **Pessimistic locking:** A write locks the owned wallet row before checking
+  the key and available funds. Another writer on that wallet waits until
+  commit or rollback. This prevents stale balance checks and overdrafts.
+- **Idempotency:** A wallet and key identify one successful operation across
+  credit and debit. Equivalent retries return the original transaction and
+  its historical resulting balance. A different amount, currency or type
+  with the same key returns 409. Rejected operations do not consume keys.
+- **Atomicity:** The balance update and history insert share one transaction.
+  Flushing SQL is not a commit. If history insertion fails, both changes roll
+  back. The test suite verifies this with a temporary PostgreSQL constraint.
 
 ## Payment API
 
@@ -341,9 +421,10 @@ the volume. Restart with the same Compose up command.
 
 Flyway runs on application startup. V1 creates payments. V2 creates
 `merchant_api_keys` with a merchant UUID and a unique SHA-256 digest.
+V3 creates `wallets` and `wallet_transactions`.
 Flyway records migrations in `public.flyway_schema_history`. Starting the service
 against an existing development database applies any pending migrations.
 Add the next migration under `payment-service/src/main/resources/db/migration/`
-using the pattern `V3__description.sql`. Leave applied migrations intact.
+using the pattern `V4__description.sql`. Leave applied migrations intact.
 Hibernate uses `ddl-auto=validate` to check mappings after Flyway runs.
 It does not create or update tables.

@@ -26,6 +26,7 @@ public class SecurityConfiguration {
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
                         .requestMatchers("/api/v1/payments", "/api/v1/payments/**").hasRole("MERCHANT")
+                        .requestMatchers("/api/v1/wallets", "/api/v1/wallets/**").hasRole("MERCHANT")
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((request, response, exception) -> {
