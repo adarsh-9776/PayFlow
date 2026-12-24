@@ -1,7 +1,8 @@
 # PayFlow
 
-PayFlow is a distributed payment processing portfolio project. Phase 1.11
-publishes simulated financial outcomes through a PostgreSQL outbox and Apache Kafka.
+PayFlow is a distributed payment processing portfolio project. Phase 1.12
+adds shared merchant rate limits in Redis. The service publishes simulated
+financial outcomes through a PostgreSQL outbox and Apache Kafka.
 The service supports synchronous transfers between simulated merchant wallets. It
 also supports full and partial refunds of wallet-funded payments. An approved
 payment debits the authenticated merchant's wallet in the payment currency.
@@ -13,7 +14,7 @@ have its own module and executable JAR. The publisher and consumer run in paymen
 
 ## Merchant authentication
 
-Run the development database and service as described below first. Flyway
+Start PostgreSQL, Redis, Kafka and the application as described below. Flyway
 must apply V2 before provisioning and V7 before running the integrated workflow. Only GET `/actuator/health` is public.
 All payment and wallet requests require a single `X-API-Key` header. Use synthetic data
 only. Never send card numbers, security codes or bank credentials.
@@ -593,6 +594,111 @@ The Maven Wrapper 3.3.4 downloads Maven 3.9.11. Spring Boot 4.2.0 manages
 JUnit 6.1.3, Spring Data JPA, Hibernate, PostgreSQL JDBC, Flyway and Testcontainers.
 Run the following PowerShell commands from the repository root.
 
+## Redis and distributed API rate limiting
+
+Spring Data Redis uses the Boot-managed Lettuce client. A single
+OncePerRequestFilter runs inside the Spring Security chain after authorization
+and before controllers. All authenticated payment and wallet routes share
+one quota per merchant, including reads, refunds, transfers and retries.
+Requests admitted to a controller consume capacity even if validation or
+resource lookup later fails. Invalid or missing API credentials return 401
+before counting. GET /actuator/health bypasses counting even with a valid key.
+Redis is excluded from the public health check, so UP can coexist with 503
+responses on authenticated APIs. Monitor Redis availability separately.
+
+### Local setup
+
+Use the private .env described under Development database. Replace the Redis
+placeholder with a separate random hexadecimal password of at least 32
+characters. The following PowerShell 7.2+ example updates only that placeholder
+or appends a missing Redis password to an existing .env file.
+
+```powershell
+$lines = Get-Content .env
+$secret = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+if ($lines -contains 'PAYFLOW_REDIS_PASSWORD=replace_with_random_hexadecimal_password') {
+    $lines -replace '^PAYFLOW_REDIS_PASSWORD=replace_with_random_hexadecimal_password$', "PAYFLOW_REDIS_PASSWORD=$secret" |
+        Set-Content .env
+} elseif (-not ($lines -match '^PAYFLOW_REDIS_PASSWORD=')) {
+    Add-Content .env "PAYFLOW_REDIS_PASSWORD=$secret"
+}
+Remove-Variable secret, lines
+Get-NetTCPConnection -LocalPort 16379 -State Listen -ErrorAction SilentlyContinue
+docker compose up -d --wait redis
+docker compose exec -T redis redis-cli ping
+docker compose ps redis
+```
+
+Expect PONG. Compose uses redis:8.2.3-alpine with authenticated health
+checks, a loopback port and temporary storage. Use `docker compose stop redis`
+to stop it and repeat the startup command to resume. The broker and database
+have independent lifecycles. Load .env into Java using the Run the service
+instructions. Keep Docker access private because environment variables can
+be inspected by Docker administrators.
+
+| Environment variable | Default or requirement |
+| --- | --- |
+| PAYFLOW_REDIS_HOST | 127.0.0.1 for the host application |
+| PAYFLOW_REDIS_PORT | 16379 on loopback, mapped to Redis port 6379 |
+| PAYFLOW_REDIS_PASSWORD | Required for local Redis authentication |
+| PAYFLOW_REDIS_CONNECT_TIMEOUT | 1s connection timeout |
+| PAYFLOW_REDIS_TIMEOUT | 1s command timeout |
+| PAYFLOW_RATE_LIMIT | 100 admitted requests per window |
+| PAYFLOW_RATE_WINDOW_SECONDS | 60 seconds from the first admission |
+
+### Algorithm and response contract
+
+All instances must use the same Redis deployment and quota settings.
+The authenticated principal supplies the UUID in `payflow:rate:v1:<merchant-uuid>`.
+The only stored value is an integer. A Lua script reads the remaining TTL
+in milliseconds. The first request sets the count and expiry together using
+SET with PX. Later requests increment below the limit and preserve the
+original deadline. A key missing its expiry receives a new TTL while keeping
+its count. Redis serializes the script across clients. Expiration frees the
+key and the next request opens a new window.
+
+| Response header | Meaning |
+| --- | --- |
+| X-RateLimit-Limit | Maximum admissions in the window, on every successful limiter decision |
+| X-RateLimit-Remaining | Admissions left after this request. The final admitted request and subsequent rejections both show zero. |
+| Retry-After | Only on 429. Remaining TTL rounded up to whole seconds, minimum one second. |
+
+An exhausted quota returns HTTP 429 with
+`{"status":429,"message":"Too many requests."}`. Blocked requests leave the
+deadline intact. Redis failure returns HTTP 503 with
+`{"status":503,"message":"Service temporarily unavailable."}` and omits quota
+headers. Each new request tries Redis again. A timed-out command may still
+consume a slot. Both rejections occur before financial operations and outbox
+writes. Authentication still queries PostgreSQL, so the limit does not
+protect against unauthenticated floods.
+
+### Interview questions and limitations
+
+- **Why Lua?** A separate increment and expiry could leave a permanent
+  counter after a crash. A single atomic script prevents interleaving and
+  sets the initial expiry in the same write as the count.
+- **Can traffic burst?** Yes. A merchant can spend most of one quota just
+  before expiration and the next quota immediately afterwards.
+- **Why fail closed?** A Redis outage temporarily blocks authenticated
+  traffic across instances. This preserves the shared admission policy.
+  Losing volatile keys on restart or eviction can grant fresh capacity.
+- **Where is financial truth stored?** PostgreSQL owns balances, payment
+  and refund states, idempotency, locks and the outbox. Redis holds counters
+  only. Production deployments need private networking, TLS, restricted
+  ACLs, secure secret delivery, capacity monitoring and high availability.
+
+Both quota settings must be positive integers. Invalid limits or windows
+prevent startup. The application always installs the limiter. Invalid Redis
+credentials and corrupt counter values fail closed with 503. Valid counters
+stop growing at the limit. Error dispatches do not consume a second slot.
+
+Only the test configuration supplies a stub for unrelated tests.
+`MerchantRateLimitTests` uses authenticated HTTP requests, real Redis and
+PostgreSQL Testcontainers and a temporary Redis password. The shared-state
+test uses separate Lettuce connection factories in one JVM. It does not
+launch separate application processes. Run
+`.\mvnw.cmd -pl payment-service "-Dtest=MerchantRateLimitTests" test`.
+
 ## Apache Kafka and the transactional outbox
 
 The payment, refund and transfer services call FinancialEvents inside the
@@ -794,7 +900,7 @@ Java. Use a dedicated terminal and close it after stopping the service.
 
 ```powershell
 Get-Content .env | ForEach-Object {
-    if ($_ -match '^(PAYFLOW_(?:DB|KAFKA|OUTBOX|EVENTS)_[A-Z_]+)=(.+)$') {
+    if ($_ -match '^(PAYFLOW_(?:DB|KAFKA|OUTBOX|EVENTS|REDIS|RATE)_[A-Z_]+)=(.+)$') {
         [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process')
     }
 }
