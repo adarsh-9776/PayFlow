@@ -1,5 +1,6 @@
 package com.payflow.payment.event;
 
+import com.payflow.payment.monitoring.PayFlowMetrics;
 import com.payflow.payment.repository.OutboxEventRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -18,6 +19,8 @@ import java.util.concurrent.TimeoutException;
 @ConditionalOnProperty(name = "payflow.events.enabled", havingValue = "true")
 public class OutboxPublisher {
 
+    private final PayFlowMetrics metrics;
+
     private final OutboxEventRepository outbox;
     private final KafkaTemplate<String, String> kafka;
     private final TransactionTemplate transaction;
@@ -27,7 +30,7 @@ public class OutboxPublisher {
     private final int retryMillis;
     private final int maxRetryMillis;
 
-    public OutboxPublisher(OutboxEventRepository outbox, KafkaTemplate<String, String> kafka,
+    public OutboxPublisher(PayFlowMetrics metrics, OutboxEventRepository outbox, KafkaTemplate<String, String> kafka,
                            PlatformTransactionManager manager, @Value("${payflow.events.topic}") String topic,
                            @Value("${payflow.events.batch}") int batch, @Value("${payflow.events.ack-ms}") int ackMillis,
                            @Value("${payflow.events.retry-ms}") int retryMillis,
@@ -35,6 +38,7 @@ public class OutboxPublisher {
         if (batch < 1 || batch > 100 || ackMillis < 1 || retryMillis < 1 || maxRetryMillis < retryMillis) {
             throw new IllegalArgumentException("Invalid outbox batch size, timeout or retry interval.");
         }
+        this.metrics = metrics;
         this.outbox = outbox;
         this.kafka = kafka;
         this.transaction = new TransactionTemplate(manager);
@@ -62,17 +66,23 @@ public class OutboxPublisher {
             return false;
         }
         var event = next.get();
+        if (event.isRetry()) {
+            metrics.delivery("retry");
+        }
         try {
             kafka.send(topic, event.messageKey(), event.getPayload()).get(ackMillis, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
+            metrics.delivery("failed");
             Thread.currentThread().interrupt();
             event.retryLater(retryMillis, maxRetryMillis);
             return false;
         } catch (RuntimeException | ExecutionException | TimeoutException failure) {
+            metrics.delivery("failed");
             event.retryLater(retryMillis, maxRetryMillis);
             return false;
         }
         event.markPublished();
+        metrics.delivery("published");
         return true;
     }
 }

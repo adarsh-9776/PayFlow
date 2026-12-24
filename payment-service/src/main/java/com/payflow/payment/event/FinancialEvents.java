@@ -1,5 +1,6 @@
 package com.payflow.payment.event;
 
+import com.payflow.payment.monitoring.PayFlowMetrics;
 import com.payflow.payment.entity.OutboxEvent;
 import com.payflow.payment.entity.Payment;
 import com.payflow.payment.entity.Refund;
@@ -22,10 +23,13 @@ import java.util.UUID;
 @Transactional(propagation = Propagation.MANDATORY)
 public class FinancialEvents {
 
+    private final PayFlowMetrics metrics;
+
     private final OutboxEventRepository outbox;
     private final JsonMapper json;
 
-    public FinancialEvents(OutboxEventRepository outbox, JsonMapper json) {
+    public FinancialEvents(PayFlowMetrics metrics, OutboxEventRepository outbox, JsonMapper json) {
+        this.metrics = metrics;
         this.outbox = outbox;
         this.json = json;
     }
@@ -57,5 +61,6 @@ public class FinancialEvents {
                 "aggregateType", type.aggregateType(), "aggregateId", aggregateId,
                 "amount", amount, "currency", currency, "createdAt", createdAt.toString(), "references", references);
         outbox.saveAndFlush(new OutboxEvent(eventId, type, aggregateId, createdAt, json.writeValueAsString(envelope)));
+        metrics.financialOutcome(type);
     }
 }

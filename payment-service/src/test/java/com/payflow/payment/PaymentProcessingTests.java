@@ -1,5 +1,7 @@
 package com.payflow.payment;
 
+import io.micrometer.core.instrument.MeterRegistry;
+
 import com.payflow.payment.dto.WalletDtos.BalanceRequest;
 import com.payflow.payment.entity.Payment;
 import com.payflow.payment.enums.PaymentStatus;
@@ -39,7 +41,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        useMainMethod = SpringBootTest.UseMainMethod.ALWAYS, properties = "payflow.simulation.approved=true")
+        useMainMethod = SpringBootTest.UseMainMethod.ALWAYS,
+        properties = {"payflow.simulation.approved=true", "payflow.monitoring.token="})
 @Import(DatabaseConfiguration.class)
 @MockitoSpyBean(types = SimulatedPaymentProcessor.class)
 @TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
@@ -49,6 +52,7 @@ class PaymentProcessingTests {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private final String endpoint;
+    private final MeterRegistry registry;
     private final PaymentRepository payments;
     private final JdbcTemplate jdbc;
     private final SimulatedPaymentProcessor processor;
@@ -56,7 +60,8 @@ class PaymentProcessingTests {
     private final UUID walletId;
 
     PaymentProcessingTests(Environment environment, PaymentRepository payments, JdbcTemplate jdbc,
-                           SimulatedPaymentProcessor processor, WalletService wallets) {
+                           SimulatedPaymentProcessor processor, WalletService wallets, MeterRegistry registry) {
+        this.registry = registry;
         endpoint = "http://127.0.0.1:" + environment.getRequiredProperty("local.server.port") + "/api/v1/payments/";
         this.payments = payments;
         this.jdbc = jdbc;
@@ -67,9 +72,22 @@ class PaymentProcessingTests {
                 new BalanceRequest(new BigDecimal("200"), "INR"), "fund");
     }
 
+    @Test
+    void missingMonitoringConfigurationKeepsScrapingClosed() throws Exception {
+        var url = URI.create(endpoint).resolve("/actuator/prometheus");
+        var request = HttpRequest.newBuilder(url).timeout(java.time.Duration.ofSeconds(5))
+                .header("Authorization", "Bearer " + TestMerchant.randomKey()).build();
+        assertThat(CLIENT.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(401);
+        var anonymous = HttpRequest.newBuilder(url).timeout(java.time.Duration.ofSeconds(5)).build();
+        assertThat(CLIENT.send(anonymous, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(401);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void persistsTheOutcomeAndRejectsReprocessing(boolean approved) throws Exception {
+        var outcomes = registry.get("payflow.operations")
+                .tag("outcome", approved ? "PAYMENT_SUCCEEDED" : "PAYMENT_FAILED").counter();
+        double before = outcomes.count();
         Payment original = createPayment();
         if (!approved) {
             var decline = new SimulatedPaymentProcessor(false);
@@ -98,6 +116,7 @@ class PaymentProcessingTests {
                 .usingRecursiveComparison().isEqualTo(saved);
         verify(processor).process(any());
         assertWalletOutcome(original.getId(), approved);
+        assertThat(outcomes.count()).isEqualTo(before + 1);
         assertThat(jdbc.queryForList("select event_type from outbox_events where aggregate_id = ?",
                 String.class, original.getId())).containsExactly(approved ? "PAYMENT_SUCCEEDED" : "PAYMENT_FAILED");
     }

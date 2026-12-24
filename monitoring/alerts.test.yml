@@ -1,0 +1,183 @@
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  - name: Healthy dependencies and insufficient API traffic
+    interval: 15s
+    input_series:
+      - series: 'up{job="payflow",instance="local"}'
+        values: '1x40'
+      - series: 'payflow_dependency_up{job="payflow",instance="local",dependency="redis"}'
+        values: '1x40'
+      - series: 'payflow_outbox_pending{job="payflow",instance="local"}'
+        values: '1x40'
+      - series: 'payflow_outbox_oldest_seconds{job="payflow",instance="local"}'
+        values: '1x40'
+      - series: 'http_server_requests_seconds_count{traffic="api",status="503"}'
+        values: '0+1x40'
+      - series: 'http_server_requests_seconds_bucket{traffic="api",le="1"}'
+        values: '0x40'
+      - series: 'http_server_requests_seconds_bucket{traffic="api",le="+Inf"}'
+        values: '0+1x40'
+      - series: 'http_server_requests_seconds_count{traffic="other",status="503"}'
+        values: '0+100x40'
+    alert_rule_test:
+      - alertname: PayFlowScrapeFailed
+        eval_time: 9m
+        exp_alerts: []
+      - alertname: RedisUnavailable
+        eval_time: 9m
+        exp_alerts: []
+      - alertname: OldPendingEvents
+        eval_time: 9m
+        exp_alerts: []
+      - alertname: GrowingOutbox
+        eval_time: 9m
+        exp_alerts: []
+      - alertname: ElevatedServerErrors
+        eval_time: 9m
+        exp_alerts: []
+      - alertname: HighResponseLatency
+        eval_time: 9m
+        exp_alerts: []
+  - name: Scrape failure
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertstate="pending",alertname=~"PayFlowScrapeFailed"})'
+        eval_time: 45s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    interval: 15s
+    input_series:
+      - series: 'up{job="payflow",instance="local"}'
+        values: '0x8'
+    alert_rule_test:
+      - alertname: PayFlowScrapeFailed
+        eval_time: 45s
+        exp_alerts: []
+      - alertname: PayFlowScrapeFailed
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels: {job: payflow, instance: local}
+  - name: failed Redis and unavailable outbox
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertstate="pending",alertname=~"RedisUnavailable|OldPendingEvents"})'
+        eval_time: 45s
+        exp_samples:
+          - labels: '{}'
+            value: 2
+    interval: 15s
+    input_series:
+      - series: 'up{job="payflow",instance="local"}'
+        values: '1x12'
+      - series: 'payflow_dependency_up{job="payflow",instance="local",dependency="redis"}'
+        values: '0x12'
+    alert_rule_test:
+      - alertname: RedisUnavailable
+        eval_time: 45s
+        exp_alerts: []
+      - alertname: RedisUnavailable
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels: {job: payflow, instance: local}
+      - alertname: OldPendingEvents
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {job: payflow, instance: local}
+  - name: stale Redis and unavailable outbox
+    interval: 15s
+    input_series:
+      - series: 'up{job="payflow",instance="local"}'
+        values: '1x12'
+      - series: 'payflow_dependency_up{job="payflow",instance="local",dependency="redis"}'
+        values: 'NaN NaN NaN NaN NaN NaN'
+    alert_rule_test:
+      - alertname: RedisUnavailable
+        eval_time: 45s
+        exp_alerts: []
+      - alertname: RedisUnavailable
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels: {job: payflow, instance: local}
+      - alertname: OldPendingEvents
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {job: payflow, instance: local}
+  - name: missing Redis and unavailable outbox
+    interval: 15s
+    input_series:
+      - series: 'up{job="payflow",instance="local"}'
+        values: '1x12'
+    alert_rule_test:
+      - alertname: RedisUnavailable
+        eval_time: 45s
+        exp_alerts: []
+      - alertname: RedisUnavailable
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels: {job: payflow, instance: local}
+      - alertname: OldPendingEvents
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {job: payflow, instance: local}
+  - name: Old and growing outbox
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertstate="pending",alertname=~"GrowingOutbox|OldPendingEvents"})'
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+    interval: 15s
+    input_series:
+      - series: 'up{job="payflow",instance="local"}'
+        values: '1x40'
+      - series: 'payflow_outbox_oldest_seconds{job="payflow",instance="local"}'
+        values: '130x40'
+      - series: 'payflow_outbox_pending{job="payflow",instance="local"}'
+        values: '51+1x40'
+    alert_rule_test:
+      - alertname: OldPendingEvents
+        eval_time: 1m
+        exp_alerts: []
+      - alertname: OldPendingEvents
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {job: payflow, instance: local}
+      - alertname: GrowingOutbox
+        eval_time: 4m
+        exp_alerts: []
+      - alertname: GrowingOutbox
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {job: payflow, instance: local}
+  - name: Sustained API failures and high latency
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertstate="pending",alertname=~"ElevatedServerErrors|HighResponseLatency"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+    interval: 15s
+    input_series:
+      - series: 'http_server_requests_seconds_count{traffic="api",status="503"}'
+        values: '0+20x40'
+      - series: 'http_server_requests_seconds_bucket{traffic="api",le="1"}'
+        values: '0x40'
+      - series: 'http_server_requests_seconds_bucket{traffic="api",le="2"}'
+        values: '0+20x40'
+      - series: 'http_server_requests_seconds_bucket{traffic="api",le="+Inf"}'
+        values: '0+20x40'
+    alert_rule_test:
+      - alertname: ElevatedServerErrors
+        eval_time: 4m
+        exp_alerts: []
+      - alertname: ElevatedServerErrors
+        eval_time: 8m
+        exp_alerts:
+          - exp_labels: {}
+      - alertname: HighResponseLatency
+        eval_time: 4m
+        exp_alerts: []
+      - alertname: HighResponseLatency
+        eval_time: 8m
+        exp_alerts:
+          - exp_labels: {}

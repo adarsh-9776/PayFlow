@@ -12,6 +12,9 @@ import com.payflow.payment.service.PaymentService;
 import com.payflow.payment.service.RefundService;
 import com.payflow.payment.service.WalletService;
 import com.payflow.payment.service.WalletTransferService;
+import io.micrometer.core.instrument.MeterRegistry;
+import com.payflow.payment.monitoring.PayFlowMetrics;
+import io.micrometer.core.instrument.Counter;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
@@ -28,6 +31,13 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         useMainMethod = SpringBootTest.UseMainMethod.ALWAYS, properties = "payflow.simulation.approved=true")
@@ -36,6 +46,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class FinancialOutboxTests {
 
     private final JdbcTemplate jdbc;
+    private final MeterRegistry registry;
     private final PaymentService payments;
     private final RefundService refunds;
     private final WalletTransferService transfers;
@@ -46,9 +57,10 @@ class FinancialOutboxTests {
     private final UUID receiver;
     private final UUID payment;
 
-    FinancialOutboxTests(JdbcTemplate jdbc, PaymentService payments, RefundService refunds,
+    FinancialOutboxTests(MeterRegistry registry, JdbcTemplate jdbc, PaymentService payments, RefundService refunds,
                          WalletTransferService transfers, WalletService wallets, PlatformTransactionManager manager) {
         this.jdbc = jdbc;
+        this.registry = registry;
         this.payments = payments;
         this.refunds = refunds;
         this.transfers = transfers;
@@ -63,8 +75,33 @@ class FinancialOutboxTests {
                 "private-payment-key").payment().id();
     }
 
+    private double operations(String outcome) {
+        return registry.get("payflow.operations").tag("outcome", outcome).counter().count();
+    }
+
+    @Test
+    void counterFailuresCannotEscapeAfterCommitOrDuringDelivery() {
+        var meters = mock(MeterRegistry.class);
+        var broken = mock(Counter.class);
+        when(meters.counter(anyString(), anyString(), anyString())).thenReturn(broken);
+        doThrow(new IllegalStateException("Simulated meter failure")).when(broken).increment();
+        var metrics = new PayFlowMetrics(meters);
+        transaction.executeWithoutResult(status -> {
+            payments.process(merchant.id, payment);
+            metrics.financialOutcome(com.payflow.payment.enums.FinancialEventType.PAYMENT_SUCCEEDED);
+            metrics.receipt(true);
+            verifyNoInteractions(broken);
+        });
+        metrics.delivery("published");
+        verify(broken, times(3)).increment();
+        assertEnvelope(payment, "PAYMENT_SUCCEEDED", "2.3456", "paymentId", merchant.id);
+    }
+
     @Test
     void completedOperationsWriteOneSafeEnvelopePerAggregateAcrossRetries() {
+        double paid = operations("PAYMENT_SUCCEEDED");
+        double refunded = operations("REFUND_COMPLETED");
+        double transferred = operations("WALLET_TRANSFER_COMPLETED");
         payments.process(merchant.id, payment);
         var request = new RefundDtos.CreateRequest(BigDecimal.ONE, "private reason");
         var refund = refunds.create(merchant.id, payment, request, "private-refund-key").refund();
@@ -75,6 +112,9 @@ class FinancialOutboxTests {
         assertEnvelope(payment, "PAYMENT_SUCCEEDED", "2.3456", "paymentId", merchant.id);
         assertEnvelope(refund.id(), "REFUND_COMPLETED", "1", "refundId", payment);
         assertEnvelope(transfer.id(), "WALLET_TRANSFER_COMPLETED", "1", "transferId", receiver);
+        assertThat(operations("PAYMENT_SUCCEEDED")).isEqualTo(paid + 1);
+        assertThat(operations("REFUND_COMPLETED")).isEqualTo(refunded + 1);
+        assertThat(operations("WALLET_TRANSFER_COMPLETED")).isEqualTo(transferred + 1);
     }
 
     private void assertEnvelope(UUID aggregate, String type, String expectedAmount, String field, UUID participant) {
@@ -149,11 +189,13 @@ class FinancialOutboxTests {
 
     @Test
     void financialRollbackRemovesTheFlushedEvent() {
+        double before = operations("PAYMENT_SUCCEEDED");
         assertThatThrownBy(() -> transaction.executeWithoutResult(status -> {
             payments.process(merchant.id, payment);
             assertEnvelope(payment, "PAYMENT_SUCCEEDED", "2.3456", "paymentId", merchant.id);
             throw new IllegalStateException("Test failure after outbox insert");
         })).isInstanceOf(IllegalStateException.class).hasMessage("Test failure after outbox insert");
+        assertThat(operations("PAYMENT_SUCCEEDED")).isEqualTo(before);
         assertUnchanged();
     }
 

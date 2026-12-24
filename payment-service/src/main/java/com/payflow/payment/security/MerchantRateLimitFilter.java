@@ -1,5 +1,6 @@
 package com.payflow.payment.security;
 
+import com.payflow.payment.monitoring.PayFlowMetrics;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -14,7 +15,10 @@ final class MerchantRateLimitFilter extends OncePerRequestFilter {
 
     private final MerchantRateLimiter limiter;
 
-    MerchantRateLimitFilter(MerchantRateLimiter limiter) {
+    private final PayFlowMetrics metrics;
+
+    MerchantRateLimitFilter(MerchantRateLimiter limiter, PayFlowMetrics metrics) {
+        this.metrics = metrics;
         this.limiter = limiter;
     }
 
@@ -35,6 +39,7 @@ final class MerchantRateLimitFilter extends OncePerRequestFilter {
         try {
             decision = limiter.check(merchantId);
         } catch (RuntimeException unavailable) {
+            metrics.admissionFailed(true);
             error(response, 503, "Service temporarily unavailable.");
             return;
         }
@@ -42,6 +47,7 @@ final class MerchantRateLimitFilter extends OncePerRequestFilter {
         response.setHeader("X-RateLimit-Limit", Integer.toString(decision.limit()));
         response.setHeader("X-RateLimit-Remaining", Long.toString(decision.remaining()));
         if (!decision.allowed()) {
+            metrics.admissionFailed(false);
             response.setHeader("Retry-After", Long.toString(decision.retrySeconds()));
             error(response, 429, "Too many requests.");
             return;

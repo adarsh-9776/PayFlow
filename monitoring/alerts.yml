@@ -1,0 +1,30 @@
+groups:
+  - name: payflow
+    rules:
+      - alert: PayFlowScrapeFailed
+        expr: up{job="payflow"} == 0 or absent(up{job="payflow"})
+        for: 1m
+      - alert: ElevatedServerErrors
+        expr: |
+          sum(rate(http_server_requests_seconds_count{traffic="api",status=~"5.."}[5m]))
+          / sum(rate(http_server_requests_seconds_count{traffic="api"}[5m])) > 0.05
+          and sum(increase(http_server_requests_seconds_count{traffic="api"}[5m])) >= 100
+        for: 5m
+      - alert: HighResponseLatency
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{traffic="api"}[5m]))) > 1
+          and sum(increase(http_server_requests_seconds_count{traffic="api"}[5m])) >= 100
+        for: 5m
+      - alert: RedisUnavailable
+        expr: |
+          up{job="payflow"} == 1
+          unless on(job, instance) (payflow_dependency_up{dependency="redis"} == 1)
+        for: 1m
+      - alert: GrowingOutbox
+        expr: payflow_outbox_pending > 50 and deriv(payflow_outbox_pending[5m]) > 0
+        for: 5m
+      - alert: OldPendingEvents
+        expr: |
+          up{job="payflow"} == 1
+          unless on(job, instance) (payflow_outbox_oldest_seconds <= 120)
+        for: 2m

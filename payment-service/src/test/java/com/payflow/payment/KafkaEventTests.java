@@ -1,5 +1,10 @@
 package com.payflow.payment;
 
+import com.payflow.payment.monitoring.PayFlowMetrics;
+import com.payflow.payment.monitoring.DependencyMonitor;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+
 import com.payflow.payment.dto.CreatePaymentRequest;
 import com.payflow.payment.dto.WalletDtos.BalanceRequest;
 import com.payflow.payment.enums.WalletTransactionType;
@@ -51,6 +56,7 @@ import static org.mockito.Mockito.verify;
         useMainMethod = SpringBootTest.UseMainMethod.ALWAYS,
         properties = {"payflow.events.enabled=true", "payflow.events.scheduling=false",
                 "payflow.events.topic=financial-test", "spring.kafka.consumer.group-id=receipt-test",
+                "spring.data.redis.host=127.0.0.1", "spring.data.redis.port=1",
                 "payflow.simulation.approved=true", "logging.level.org.apache.kafka=WARN"})
 @Import(DatabaseConfiguration.class)
 @TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
@@ -68,6 +74,7 @@ class KafkaEventTests {
 
     private static final String TOPIC = "financial-test";
     private final KafkaContainer broker;
+    private final MeterRegistry registry;
     private final KafkaTemplate<String, String> kafka;
     private final OutboxPublisher publisher;
     private final FinancialEventConsumer consumer;
@@ -82,10 +89,11 @@ class KafkaEventTests {
     private final UUID event;
     private final String payload;
 
-    KafkaEventTests(KafkaContainer broker, KafkaTemplate<String, String> kafka, OutboxPublisher publisher,
+    KafkaEventTests(MeterRegistry registry, KafkaContainer broker, KafkaTemplate<String, String> kafka, OutboxPublisher publisher,
                     FinancialEventConsumer consumer, OutboxEventRepository outbox, PlatformTransactionManager manager,
                     JdbcTemplate jdbc, WalletService wallets, PaymentService payments) {
         this.broker = broker;
+        this.registry = registry;
         this.kafka = kafka;
         this.publisher = publisher;
         this.consumer = consumer;
@@ -136,9 +144,19 @@ class KafkaEventTests {
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(receipts()).isOne());
     }
 
+    private double deliveries(String result) {
+        return registry.get("payflow.delivery").tag("result", result).counter().count();
+    }
+
     @Test
-    void publisherWaitsForAcknowledgementAndRedeliveryDoesNotRepeatThePayment() throws Exception {
+    void publisherWaitsForAcknowledgementAndRedeliveryDoesNotRepeatThePayment(
+            @org.springframework.beans.factory.annotation.Autowired DependencyMonitor monitor,
+            @org.springframework.beans.factory.annotation.Autowired PrometheusMeterRegistry prometheus) throws Exception {
+        double published = deliveries("published");
+        double processed = deliveries("processed");
+        double duplicates = deliveries("duplicate");
         publisher.publishBatch();
+        assertThat(deliveries("published")).isEqualTo(published + 1);
         assertThat(outboxValue("status", String.class)).isEqualTo("PUBLISHED");
         assertThat(outboxValue("published_at", java.sql.Timestamp.class)).isNotNull();
         awaitReceipt();
@@ -149,18 +167,34 @@ class KafkaEventTests {
         await().atMost(Duration.ofSeconds(20)).until(() -> jdbc.queryForObject(
                 "select count(*) from processed_events where event_id = ?", Integer.class, marker) == 1);
         assertThat(receipts()).isOne();
+        await().atMost(Duration.ofSeconds(5)).until(() -> deliveries("processed") >= processed + 2
+                && deliveries("duplicate") >= duplicates + 1);
         assertThat(wallets.get(merchant.id, wallet).balance()).isEqualByComparingTo("9");
         assertThat(wallets.history(merchant.id, wallet, 0, 10).totalElements()).isEqualTo(2);
+        monitor.refresh();
+        assertThat(registry.get("payflow.dependency.up").tag("dependency", "kafka").gauge().value()).isOne();
+        var clientMetrics = registry.getMeters().stream().map(meter -> meter.getId().getName())
+                .filter(name -> name.startsWith("kafka.") && name.endsWith(".rate")).distinct().toList();
+        assertThat(clientMetrics).contains("kafka.producer.record.send.rate",
+                "kafka.consumer.fetch.manager.records.consumed.rate");
+        var names = prometheus.scrape().lines().filter(line -> line.startsWith("kafka_"))
+                .map(line -> line.split("[{ ]", 2)[0]).distinct().toList();
+        assertThat(names).contains("kafka_producer_record_send_rate",
+                "kafka_consumer_fetch_manager_records_consumed_rate");
     }
 
     @Test
     void unavailableBrokerRetainsTheSameEnvelopeUntilAnAcknowledgedRetry() {
+        double failed = deliveries("failed");
+        double retries = deliveries("retry");
         var factory = new DefaultKafkaProducerFactory<String, String>(Map.of(
                 "bootstrap.servers", "127.0.0.1:1", "max.block.ms", 500,
                 "key.serializer", StringSerializer.class, "value.serializer", StringSerializer.class));
         try {
-            var offline = new OutboxPublisher(outbox, new KafkaTemplate<>(factory), manager, TOPIC, 1, 500, 1000, 2000);
+            var offline = new OutboxPublisher(new PayFlowMetrics(registry), outbox,
+                    new KafkaTemplate<>(factory), manager, TOPIC, 1, 500, 1000, 2000);
             offline.publishBatch();
+            assertThat(deliveries("failed")).isEqualTo(failed + 1);
         } finally {
             factory.destroy();
         }
@@ -174,6 +208,7 @@ class KafkaEventTests {
             assertThat(outboxValue("status", String.class)).isEqualTo("PUBLISHED");
         });
         assertThat(outboxValue("attempts", Integer.class)).isEqualTo(2);
+        assertThat(deliveries("retry")).isEqualTo(retries + 1);
         assertThat(outboxValue("id", UUID.class)).isEqualTo(event);
         awaitReceipt();
     }
@@ -256,6 +291,8 @@ class KafkaEventTests {
 
     @Test
     void invalidRecordsReachTheDeadLetterTopicWithoutLeakingInputAndConsumptionResumes() throws Exception {
+        double sentNotices = deliveries("dlt_success");
+        double failedNotices = deliveries("dlt_failure");
         String dlt = TOPIC + ".DLT";
         // Fail the first recovery send. The same source offset must be retried before advancing.
         doReturn(CompletableFuture.failedFuture(new IllegalStateException("Test recovery failure")))
@@ -291,6 +328,8 @@ class KafkaEventTests {
             });
             assertThat(receipts()).isZero();
             verify(kafka, times(2)).send(eq(dlt), eq(firstKey), anyString());
+            await().atMost(Duration.ofSeconds(5)).until(() -> deliveries("dlt_success") >= sentNotices + invalid.size());
+            assertThat(deliveries("dlt_failure")).isGreaterThan(failedNotices);
             var valid = kafka.send(TOPIC, 0, payment.toString(), payload).get(15, TimeUnit.SECONDS);
             awaitReceipt();
             try (var admin = Admin.create(Map.of("bootstrap.servers", broker.getBootstrapServers()))) {

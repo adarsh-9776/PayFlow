@@ -1,5 +1,48 @@
 name: payflow
 services:
+  prometheus:
+    image: prom/prometheus:v3.5.1
+    profiles: [monitoring]
+    ports:
+      - "127.0.0.1:9090:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+    secrets: [scrape_token]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  grafana:
+    image: grafana/grafana:12.3.1
+    profiles: [monitoring]
+    ports:
+      - "127.0.0.1:3000:3000"
+    secrets: [grafana_password]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_password
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/dashboards:/var/lib/grafana/dashboards:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   redis:
     image: redis:8.2.3-alpine
     user: redis
@@ -71,3 +114,11 @@ services:
 volumes:
   postgres_data:
   kafka_data:
+  prometheus_data:
+  grafana_data:
+
+secrets:
+  scrape_token:
+    file: ${PAYFLOW_TOKEN_FILE:-./.monitoring/scrape_token}
+  grafana_password:
+    file: ${PAYFLOW_GRAFANA_FILE:-./.monitoring/grafana_password}

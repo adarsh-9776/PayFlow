@@ -17,6 +17,7 @@ out/
 .settings/
 
 # Local configuration and credentials
+.monitoring/
 .env
 .env.*
 !.env.example

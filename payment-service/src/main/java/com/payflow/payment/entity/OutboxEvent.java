@@ -56,6 +56,10 @@ public class OutboxEvent {
         return payload;
     }
 
+    public boolean isRetry() {
+        return attempts > 0;
+    }
+
     public void markPublished() {
         attempts++;
         status = "PUBLISHED";

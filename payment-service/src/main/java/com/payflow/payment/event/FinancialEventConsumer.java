@@ -1,5 +1,6 @@
 package com.payflow.payment.event;
 
+import com.payflow.payment.monitoring.PayFlowMetrics;
 import com.payflow.payment.enums.FinancialEventType;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -17,12 +18,15 @@ import java.util.UUID;
 @ConditionalOnProperty(name = "payflow.events.enabled", havingValue = "true")
 public class FinancialEventConsumer {
 
+    private final PayFlowMetrics metrics;
+
     private final JsonMapper json;
     private final JdbcTemplate jdbc;
     private final String group;
 
-    public FinancialEventConsumer(JsonMapper json, JdbcTemplate jdbc,
+    public FinancialEventConsumer(PayFlowMetrics metrics, JsonMapper json, JdbcTemplate jdbc,
                                   @Value("${spring.kafka.consumer.group-id}") String group) {
+        this.metrics = metrics;
         this.json = json;
         this.jdbc = jdbc;
         this.group = group;
@@ -49,10 +53,11 @@ public class FinancialEventConsumer {
         }
 
         // The receipt itself is the side effect. The listener returns only after the transaction commits.
-        jdbc.update("""
+        int inserted = jdbc.update("""
                 INSERT INTO processed_events (consumer_group, event_id, event_type, schema_version)
                 VALUES (?, ?, ?, 1) ON CONFLICT (consumer_group, event_id) DO NOTHING
                 """, group, id, type.name());
+        metrics.receipt(inserted == 1);
     }
 
     private void validateDetails(JsonNode event, FinancialEventType type) {

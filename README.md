@@ -1,7 +1,8 @@
 # PayFlow
 
-PayFlow is a distributed payment processing portfolio project. Phase 1.12
-adds shared merchant rate limits in Redis. The service publishes simulated
+PayFlow is a distributed payment processing portfolio project. Phase 1.13
+adds Actuator, Micrometer, Prometheus and Grafana monitoring. Redis enforces
+shared merchant rate limits. The service publishes simulated
 financial outcomes through a PostgreSQL outbox and Apache Kafka.
 The service supports synchronous transfers between simulated merchant wallets. It
 also supports full and partial refunds of wallet-funded payments. An approved
@@ -594,6 +595,154 @@ The Maven Wrapper 3.3.4 downloads Maven 3.9.11. Spring Boot 4.2.0 manages
 JUnit 6.1.3, Spring Data JPA, Hibernate, PostgreSQL JDBC, Flyway and Testcontainers.
 Run the following PowerShell commands from the repository root.
 
+## Observability and local monitoring
+
+Spring Boot Actuator exposes public health and protected Prometheus metrics.
+Micrometer collects JVM, process, HTTP, HikariCP, Kafka client and PayFlow
+measurements in the payment service. Prometheus pulls them every 15 seconds
+with a five-second timeout. Grafana queries Prometheus using PromQL.
+
+### Start monitoring
+
+Use PowerShell 7.2+ in the repository root. Create separate random secrets
+once. Keep this directory private. Both files are ignored by Git.
+
+```powershell
+New-Item -ItemType Directory -Force .monitoring | Out-Null
+foreach ($name in 'scrape_token','grafana_password') {
+    $path = ".monitoring/$name"
+    if (!(Test-Path $path)) {
+        [IO.File]::WriteAllText($path, [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)))
+    }
+}
+$env:PAYFLOW_MONITORING_TOKEN = Get-Content -Raw .monitoring/scrape_token
+```
+
+Start the service in this shell using the instructions under **Run the
+service**. The token must contain exactly 64 hexadecimal characters.
+A missing or malformed value leaves scraping closed. The dedicated security
+chain accepts only GET /actuator/prometheus with a single matching Bearer
+header using a timing-resistant byte comparison. Duplicate Authorization
+headers and requests combining Bearer and X-API-Key are rejected.
+Merchant API keys cannot grant access. Monitoring does not use
+merchant quota. Health hides details and can remain UP during Redis outages.
+Actuator discovery, environment, configuration, heap dumps and loggers are
+not exposed.
+
+With the existing private development .env in place, run in a second terminal:
+
+```powershell
+docker compose --profile monitoring up -d --wait prometheus grafana
+docker compose exec -T prometheus promtool check config /etc/prometheus/prometheus.yml
+docker compose exec -T prometheus promtool check rules /etc/prometheus/alerts.yml
+(Invoke-RestMethod 'http://127.0.0.1:9090/api/v1/targets').data.activeTargets | Select-Object health,lastError
+```
+
+Open [Prometheus](http://127.0.0.1:9090/targets) and check that the payflow
+target is UP. Docker Desktop must route host.docker.internal:8081 to the
+Windows loopback application. This worked with the isolated test service on
+the development machine. It is host-dependent. If the target is unreachable,
+check Docker Desktop networking and token configuration. Keep the loopback
+binding and firewall intact.
+
+Open [PayFlow in Grafana](http://127.0.0.1:3000/d/payflow) as admin using the
+private grafana_password file. Anonymous access and registration are disabled.
+The password initializes a new Grafana volume only. Rotate existing accounts
+in Grafana. Provisioning reads monitoring/provisioning and the dashboard JSON
+in monitoring/dashboards. The data source uses http://prometheus:9090 on the
+Compose network. Allow several scrapes for rates and generate test traffic.
+Missing samples and insufficient observations should appear as gaps.
+
+Stop with `docker compose stop grafana prometheus`. Local storage uses
+separate named volumes. Prometheus retains up to seven days or approximately
+1 GB of blocks. The local Prometheus UI has no login. Trust only local users
+and containers on this network. Production requires restricted access, TLS,
+managed secrets, rotation, capacity planning and independent monitoring.
+
+### Reading the dashboard
+
+- **Counter** — a cumulative event count. Use rate for events per second or
+  increase for an estimated count over a range. Application counters reset on
+  restart. They are diagnostic signals, never an authoritative financial ledger.
+- **Gauge** — a current reading such as JVM memory, active pool connections
+  or pending events. Thread count, CPU, uptime and GC pauses help explain latency.
+- **Timer and histogram** — the HTTP timer measures request count and duration.
+  Aggregate bucket rates by upper bound before estimating percentiles.
+  Use 0.50, 0.95 or 0.99 for P50, P95 or P99. Estimates depend on bucket width.
+- **Cardinality** — each label combination costs a time series. HTTP uses
+  route templates or framework fallback labels for early security responses.
+  Custom tags use fixed outcomes, delivery results or dependency names.
+  Never add identifiers, raw paths, keys, reasons, amounts or balances.
+
+```promql
+sum(rate(http_server_requests_seconds_count{traffic="api"}[5m]))
+sum by (status) (rate(http_server_requests_seconds_count{traffic="api",status=~"[45].."}[5m]))
+histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{traffic="api"}[5m])))
+sum by (outcome) (increase(payflow_operations_total[1h]))
+```
+
+The HTTP timer covers all traffic. The dashboard and HTTP alerts select
+the bounded api tag for /api/v1/ requests. Health checks, scrapes and
+unrelated paths receive the other tag. HTTP 401, 429 and 503 include responses
+generated by security filters. payflow_admission_total separates quota
+rejections from Redis limiter failures.
+
+### Financial operations and dependency checks
+
+- payflow_operations_total counts payment success, simulated decline, refund
+  and transfer outcomes after transaction commit. The outbox recording path
+  runs once for a new outcome. Rollbacks and equivalent retries add nothing.
+  A crash after commit can still lose a metric increment.
+  Counter failures are isolated so a committed operation cannot be reported
+  as failed solely because its metric could not be updated.
+- payflow_delivery_total tracks acknowledged publications, failed attempts,
+  retries and dead-letter sends separately from committed consumer receipts
+  and duplicate deliveries. A retry also records its result. Broker acknowledgement
+  can precede a database rollback. Delivery remains at least once.
+  The consumer chart takes the maximum rate per client before summing.
+  This avoids counting both aggregate and topic variants of the same
+  single-topic consumer. Revisit this approximation for multi-topic consumers.
+- Every 15 seconds after the previous poll completes, a background task reads
+  the outbox with a two-second query timeout and no row locks, pings Redis
+  and checks Kafka cluster metadata when enabled. Scrapes only read cached
+  measurements. Exact counts scan retained rows and may need aggregation
+  or retention changes as the table grows. HikariCP's default acquisition
+  timeout is 30 seconds. The query timeout starts after acquisition.
+  Redis uses the configured connection and command deadlines. Kafka metadata
+  waits up to two seconds. Two scheduler threads allow the publisher and
+  probe to make progress independently. They still share the connection pool.
+- payflow_dependency_up reports 1 for a successful probe and 0 on failure.
+  The PostgreSQL probe includes the outbox query. Kafka connectivity alone
+  cannot confirm delivery. Compare client activity, publication failures,
+  consumer receipts and pending age. Disabled, uninitialized and stale
+  samples (over 60 seconds) report NaN. Failed database reads invalidate
+  backlog gauges. A healthy empty outbox has zero pending age.
+
+### Alerts and interview questions
+
+Edit monitoring/alerts.yml and restart Prometheus after validating the rules.
+Run the synthetic rule tests from the repository root in PowerShell:
+
+```powershell
+docker run --rm --network none --entrypoint promtool -v "${PWD}/monitoring:/rules:ro" -w /rules prom/prometheus:v3.5.1 test rules alerts.test.yml
+```
+
+Local examples cover a failed scrape or unavailable Redis for one minute,
+over 5% HTTP 5xx or P95 over one second for five minutes with at least 100
+requests per five minutes, a rising backlog over 50 for five minutes and
+pending age over two minutes for two minutes. With a healthy scrape, a
+missing or NaN Redis probe also triggers RedisUnavailable. OldPendingEvents
+also covers missing or unknown backlog age. Inspect the Alerts tab locally.
+These thresholds are demonstrations. There is no external notification service.
+
+- **Why measure after commit?** A flushed insert may still roll back.
+- **Why use a histogram?** Bucket counts can be aggregated across instances
+  before calculating a percentile. Averaging instance percentiles is misleading.
+- **Why monitor dependencies separately?** A responsive JVM may reject all
+  authenticated requests during a Redis outage or accumulate unpublished events.
+- **Why can deliveries exceed payments?** Retries and duplicates are expected
+  under at-least-once delivery. Consumer deduplication protects side effects.
+
 ## Redis and distributed API rate limiting
 
 Spring Data Redis uses the Boot-managed Lettuce client. A single
@@ -911,7 +1060,7 @@ Alternatively, run `.\mvnw.cmd -pl payment-service spring-boot:run` in the
 configured shell. The service binds to loopback only for local development.
 From another terminal run
 `curl.exe -i http://127.0.0.1:8081/actuator/health`. Expect HTTP 200 and
-`"status":"UP"`. Health is the only exposed Actuator endpoint. Database details are hidden.
+`"status":"UP"`. Health is the only public Actuator endpoint. Database details are hidden.
 
 Stop Java with Ctrl+C, then run `docker compose stop postgres` to preserve
 the volume. Restart with the same Compose up command.

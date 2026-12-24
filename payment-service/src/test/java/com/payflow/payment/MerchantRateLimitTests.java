@@ -4,6 +4,14 @@ import com.payflow.payment.dto.CreatePaymentRequest;
 import com.payflow.payment.dto.WalletDtos.BalanceRequest;
 import com.payflow.payment.enums.WalletTransactionType;
 import com.payflow.payment.security.MerchantRateLimiter;
+import com.payflow.payment.monitoring.DependencyMonitor;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.MockClock;
+import io.micrometer.core.instrument.simple.SimpleConfig;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.springframework.kafka.core.KafkaAdmin;
+import javax.sql.DataSource;
+import java.sql.SQLException;
 import com.payflow.payment.service.PaymentService;
 import com.payflow.payment.service.WalletService;
 import org.junit.jupiter.api.AfterAll;
@@ -38,6 +46,8 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         useMainMethod = SpringBootTest.UseMainMethod.ALWAYS,
@@ -49,6 +59,9 @@ class MerchantRateLimitTests {
 
     private static final HttpClient CLIENT = HttpClient.newHttpClient();
     private static final String PASSWORD = TestMerchant.randomKey();
+    private static final String TOKEN = TestMerchant.randomKey();
+    private final DependencyMonitor monitor;
+    private final MeterRegistry registry;
     private static final GenericContainer<?> REDIS = new GenericContainer<>("redis:8.2.3-alpine")
             .withExposedPorts(6379).withEnv("TEST_PASSWORD", PASSWORD)
             .withCommand("sh", "-c", "printf 'requirepass %s\\n' \"$TEST_PASSWORD\" | redis-server -")
@@ -66,6 +79,7 @@ class MerchantRateLimitTests {
     @DynamicPropertySource
     static void redisProperties(DynamicPropertyRegistry registry) {
         REDIS.start();
+        registry.add("payflow.monitoring.token", () -> TOKEN);
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", REDIS::getFirstMappedPort);
         registry.add("spring.data.redis.password", () -> PASSWORD);
@@ -77,7 +91,9 @@ class MerchantRateLimitTests {
     }
 
     MerchantRateLimitTests(Environment environment, StringRedisTemplate redis, JdbcTemplate jdbc,
-                           PaymentService payments, WalletService wallets) {
+                           PaymentService payments, WalletService wallets, DependencyMonitor monitor, MeterRegistry registry) {
+        this.monitor = monitor;
+        this.registry = registry;
         this.base = "http://127.0.0.1:" + environment.getRequiredProperty("local.server.port");
         this.redis = redis;
         this.jdbc = jdbc;
@@ -261,6 +277,116 @@ class MerchantRateLimitTests {
         assertThat(redis.opsForValue().get(counter)).isEqualTo("3");
     }
 
+    private HttpResponse<String> scrape(String token) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(base + "/actuator/prometheus"))
+                .timeout(Duration.ofSeconds(5)).header("Authorization", "Bearer " + token).build();
+        return CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void rejectsMalformedDuplicateAndMixedCredentialsAndKeepsTokensSeparate() throws Exception {
+        String bearer = "Bearer " + TOKEN;
+        for (var headers : List.of(
+                new String[]{"Authorization", "Basic " + TOKEN},
+                new String[]{"Authorization", "Bearer  " + TOKEN},
+                new String[]{"Authorization", bearer + ", " + bearer},
+                new String[]{"Authorization", bearer, "Authorization", bearer},
+                new String[]{"Authorization", bearer, "X-API-Key", merchant.key})) {
+            var request = HttpRequest.newBuilder(URI.create(base + "/actuator/prometheus"))
+                    .timeout(Duration.ofSeconds(5)).headers(headers).build();
+            var response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).isEqualTo(401);
+            assertThat(response.body().contains(TOKEN)).isFalse();
+        }
+        var business = HttpRequest.newBuilder(URI.create(base + payment)).timeout(Duration.ofSeconds(5))
+                .header("Authorization", bearer).build();
+        assertThat(CLIENT.send(business, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(401);
+        assertThat(redis.hasKey(counter)).isFalse();
+    }
+
+    @Test
+    void arbitraryPathsDoNotCreateMetricLabels() throws Exception {
+        String unique = UUID.randomUUID().toString();
+        for (int i = 0; i < 6; i++) {
+            send("/api/v1/wallets/" + unique + "/" + i, null, null);
+        }
+        String body = scrape(TOKEN).body();
+        assertThat(body.contains(unique)).isFalse();
+        assertThat(body.lines().anyMatch(line -> line.startsWith("http_server_requests_seconds_count{")
+                && line.contains("traffic=\"api\"") && line.contains("status=\"401\""))).isTrue();
+    }
+
+    @Test
+    void scrapingRequiresSeparateCredentialsAndDoesNotConsumeQuota() throws Exception {
+        assertThat(send("/actuator/prometheus", null, null).statusCode()).isEqualTo(401);
+        assertThat(send("/actuator/prometheus", merchant.key, null).statusCode()).isEqualTo(401);
+        assertThat(scrape(merchant.key).statusCode()).isEqualTo(401);
+        for (String endpoint : List.of("env", "heapdump", "configprops", "loggers", "metrics")) {
+            assertThat(send("/actuator/" + endpoint, merchant.key, null).statusCode()).isEqualTo(403);
+        }
+        assertThat(scrape(TOKEN).statusCode()).isEqualTo(200);
+        assertThat(redis.hasKey(counter)).isFalse();
+        assertThat(send(payment, null, null).statusCode()).isEqualTo(401);
+        for (int i = 0; i < 4; i++) {
+            send(payment, merchant.key, null);
+        }
+        String body = scrape(TOKEN).body();
+        assertThat(body).contains("http_server_requests_seconds_bucket", "status=\"401\"", "status=\"429\"",
+                "jvm_memory_used_bytes", "hikaricp_connections_active", "process_uptime_seconds",
+                "payflow_admission_total", "process_cpu_usage", "jvm_threads_live_threads");
+        assertThat(body.contains(merchant.key) || body.contains(TOKEN) || body.contains(merchant.id.toString())
+                || body.contains(payment.substring(payment.lastIndexOf('/') + 1))).isFalse();
+    }
+
+    @Test
+    void staleOrUnavailableSamplesCannotReportHealthyBacklogs() throws Exception {
+        var clock = new MockClock();
+        var source = mock(DataSource.class);
+        when(source.getConnection()).thenAnswer(call -> jdbc.getDataSource().getConnection())
+                .thenThrow(new SQLException("Simulated connection failure"));
+        var meters = new SimpleMeterRegistry(SimpleConfig.DEFAULT, clock);
+        try {
+            var probe = new DependencyMonitor(meters, source, redis.getConnectionFactory(), false, false,
+                    mock(KafkaAdmin.class));
+            var pending = meters.get("payflow.outbox.pending").gauge();
+            var database = meters.get("payflow.dependency.up").tag("dependency", "postgres").gauge();
+            assertThat(pending.value()).isNaN();
+            probe.refresh();
+            assertThat(database.value()).isOne();
+            assertThat(pending.value()).isNotNegative();
+            clock.add(Duration.ofSeconds(61));
+            assertThat(database.value()).isNaN();
+            assertThat(pending.value()).isNaN();
+            assertThat(meters.get("payflow.dependency.up").tag("dependency", "redis").gauge().value()).isNaN();
+            probe.refresh();
+            assertThat(database.value()).isZero();
+            assertThat(pending.value()).isNaN();
+            assertThat(meters.get("payflow.outbox.published").gauge().value()).isNaN();
+            assertThat(meters.get("payflow.outbox.oldest.seconds").gauge().value()).isNaN();
+        } finally {
+            meters.close();
+        }
+    }
+
+    @Test
+    void backlogReportsPendingCountAndAgeFromPostgres() {
+        var id = wallets.create(merchant.id, "INR").id();
+        wallets.changeBalance(merchant.id, id, WalletTransactionType.CREDIT, new BalanceRequest(BigDecimal.TEN, "INR"), "fund");
+        var order = payments.create(merchant.id, new CreatePaymentRequest(BigDecimal.ONE, "INR"), "pay");
+        payments.process(merchant.id, order.payment().id());
+        monitor.refresh();
+        assertThat(registry.get("payflow.outbox.pending").gauge().value()).isEqualTo(
+                jdbc.queryForObject("select count(*) from outbox_events where status = 'PENDING'", Double.class));
+        assertThat(registry.get("payflow.outbox.oldest.seconds").gauge().value()).isPositive();
+        assertThat(availability("postgres")).isOne();
+        assertThat(registry.get("payflow.outbox.published").gauge().value()).isEqualTo(
+                jdbc.queryForObject("select count(*) from outbox_events where status = 'PUBLISHED'", Double.class));
+    }
+
+    private double availability(String dependency) {
+        return registry.get("payflow.dependency.up").tag("dependency", dependency).gauge().value();
+    }
+
     @Test
     void outageFailsClosedWithinTimeoutAndRecoversWithoutRestart() throws Exception {
         var factory = (LettuceConnectionFactory) redis.getConnectionFactory();
@@ -278,6 +404,9 @@ class MerchantRateLimitTests {
             assertThat(result.statusCode()).isEqualTo(503);
             assertThat(result.body()).isEqualTo("{\"status\":503,\"message\":\"Service temporarily unavailable.\"}");
             assertThat(result.headers().firstValue("Retry-After")).isEmpty();
+            monitor.refresh();
+            assertThat(availability("redis")).isZero();
+            assertThat(scrape(TOKEN).body()).contains("status=\"503\"", "redis_failure");
             assertThat(result.headers().firstValue("X-RateLimit-Limit")).isEmpty();
             assertThat(result.headers().firstValue("X-RateLimit-Remaining")).isEmpty();
             assertThat(send(wallet, null, null).statusCode()).isEqualTo(401);
@@ -288,5 +417,7 @@ class MerchantRateLimitTests {
         assertThat(jdbc.queryForObject("select count(*) from wallets where merchant_id = ?", Integer.class, merchant.id)).isZero();
         assertThat(ledger()).isEqualTo(before);
         await().atMost(Duration.ofSeconds(6)).until(() -> send(wallet, merchant.key, null).statusCode() == 404);
+        monitor.refresh();
+        assertThat(availability("redis")).isOne();
     }
 }

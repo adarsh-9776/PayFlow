@@ -1,5 +1,6 @@
 package com.payflow.payment.event;
 
+import com.payflow.payment.monitoring.PayFlowMetrics;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -18,13 +19,16 @@ import java.util.concurrent.TimeUnit;
 @ConditionalOnProperty(name = "payflow.events.enabled", havingValue = "true")
 public class KafkaConfiguration {
 
+    private final PayFlowMetrics metrics;
+
     private final String topic;
     private final int partitions;
     private final int replicas;
 
-    public KafkaConfiguration(@Value("${payflow.events.topic}") String topic,
+    public KafkaConfiguration(PayFlowMetrics metrics, @Value("${payflow.events.topic}") String topic,
                               @Value("${payflow.events.partitions}") int partitions,
                               @Value("${payflow.events.replicas}") int replicas) {
+        this.metrics = metrics;
         this.topic = topic;
         this.partitions = partitions;
         this.replicas = replicas;
@@ -50,10 +54,13 @@ public class KafkaConfiguration {
             try {
                 kafka.send(topic + ".DLT", record.partition() + ":" + record.offset(), notice)
                         .get(ackMillis, TimeUnit.MILLISECONDS);
+                metrics.delivery("dlt_success");
             } catch (InterruptedException interrupted) {
+                metrics.delivery("dlt_failure");
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Dead-letter publication interrupted.");
             } catch (Exception unavailable) {
+                metrics.delivery("dlt_failure");
                 throw new IllegalStateException("Dead-letter publication not confirmed.");
             }
         }, new FixedBackOff(500L, 2L));
