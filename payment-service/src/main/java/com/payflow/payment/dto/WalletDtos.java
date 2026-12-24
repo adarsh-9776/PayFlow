@@ -1,5 +1,6 @@
 package com.payflow.payment.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.payflow.payment.entity.Wallet;
 import com.payflow.payment.entity.WalletTransaction;
 import com.payflow.payment.enums.WalletTransactionType;
@@ -43,10 +44,12 @@ public final class WalletDtos {
     }
 
     public record TransactionResponse(UUID id, UUID walletId, WalletTransactionType type, BigDecimal amount,
-                                      BigDecimal resultingBalance, Instant createdAt) {
+                                      BigDecimal resultingBalance, Instant createdAt,
+                                      @JsonInclude(JsonInclude.Include.NON_NULL) UUID paymentId) {
         public static TransactionResponse from(WalletTransaction transaction) {
             return new TransactionResponse(transaction.getId(), transaction.getWalletId(), transaction.getType(),
-                    transaction.getAmount(), transaction.getResultingBalance(), transaction.getCreatedAt());
+                    transaction.getAmount(), transaction.getResultingBalance(), transaction.getCreatedAt(),
+                    transaction.getPaymentId());
         }
     }
 

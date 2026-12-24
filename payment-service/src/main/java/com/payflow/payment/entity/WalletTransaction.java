@@ -37,8 +37,11 @@ public class WalletTransaction {
     @Column(name = "resulting_balance", nullable = false, precision = 19, scale = 4)
     private BigDecimal resultingBalance;
 
-    @Column(name = "idempotency_key", nullable = false)
+    @Column(name = "idempotency_key")
     private String idempotencyKey;
+
+    @Column(name = "payment_id")
+    private UUID paymentId;
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
@@ -64,6 +67,16 @@ public class WalletTransaction {
 
     public UUID getWalletId() {
         return walletId;
+    }
+
+    public static WalletTransaction paymentDebit(Wallet wallet, Payment payment) {
+        var debit = new WalletTransaction(wallet, WalletTransactionType.DEBIT, payment.getAmount(), null);
+        debit.paymentId = payment.getId();
+        return debit;
+    }
+
+    public UUID getPaymentId() {
+        return paymentId;
     }
 
     public WalletTransactionType getType() {

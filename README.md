@@ -1,8 +1,8 @@
 # PayFlow
 
-PayFlow is a distributed payment processing portfolio project. Phase 1.7
-adds simulated merchant wallets with credit, debit and balance history.
-Wallet balances are independent of payment creation and processing.
+PayFlow is a distributed payment processing portfolio project. Phase 1.8
+funds approved payments from the authenticated merchant's wallet in the
+payment currency. Creating a payment neither reserves nor deducts funds.
 The simulator never contacts a payment provider or transfers money.
 
 The root Maven POM manages common build settings. Each future service will
@@ -12,7 +12,7 @@ planned for later phases.
 ## Merchant authentication
 
 Run the development database and service as described below first. Flyway
-must apply V2 before provisioning and V3 before wallet use. Only GET `/actuator/health` is public.
+must apply V2 before provisioning and V4 before running the integrated workflow. Only GET `/actuator/health` is public.
 All payment and wallet requests require a single `X-API-Key` header. Use synthetic data
 only. Never send card numbers, security codes or bank credentials.
 
@@ -135,7 +135,7 @@ raise the balance above 999999999999999.9999 returns 409. Pages start at zero an
   nonnegative NUMERIC(19,4) balance and UTC timestamps. A unique constraint
   permits one wallet per merchant and currency. Java uses BigDecimal.
 - **History:** Each immutable `wallet_transactions` row has a UUID, wallet
-  foreign key, CREDIT or DEBIT type, amount, resulting balance, request key
+  foreign key, CREDIT or DEBIT type, amount, resulting balance, request key or payment reference
   and creation time. A database sequence and wallet index order transactions
   even when timestamps coincide. The application exposes no edit or delete
   operation. Database administrators can still change rows.
@@ -232,8 +232,18 @@ Example conflict response
 Send `POST /api/v1/payments/{id}/process` with the UUID returned by creation.
 Do not send a body. The payment ID identifies the operation.
 
+Use the INR wallet from the earlier example. Its balance is 75.25 after
+the manual debit. Add 500 in simulated funds before processing 499.95.
+An approval leaves 75.30. A decline leaves 575.25.
+
 ```powershell
+Invoke-RestMethod -Method Post -Uri "$url/credit" -ContentType 'application/json' `
+    -Headers ($headers + @{ 'Idempotency-Key' = 'pay-fund-101' }) `
+    -Body '{"amount":500,"currency":"INR"}'
 Invoke-RestMethod -Method Post -Uri "$base/$id/process" -Headers $headers
+Invoke-RestMethod -Uri "$base/$id" -Headers $headers
+Invoke-RestMethod -Uri $url -Headers $headers
+(Invoke-RestMethod -Uri "$url/transactions?page=0&size=20" -Headers $headers).items
 ```
 
 Example HTTP 200 response for an approval
@@ -263,6 +273,7 @@ Close that shell to discard the override. Clients cannot select the outcome.
 | Missing or invalid API key | 401 |
 | Payment does not exist or belongs to another merchant | 404 |
 | Payment is no longer PENDING | 409 |
+| Required wallet missing or balance insufficient. Create or fund the wallet and retry the same pending payment. | 409 |
 | Unexpected processor error, transaction rolled back | 500 |
 
 Example response for a repeated processing request
@@ -279,17 +290,48 @@ The service uses the Strategy pattern. It depends on the `PaymentProcessor`
 interface and receives `SimulatedPaymentProcessor` through its constructor.
 The processor reports approval or decline. The entity owns the transition rules.
 
-Processing runs in one database transaction. A pessimistic write lock on the
-payment row makes concurrent requests wait. After the first commit, the next
-request sees a terminal status and returns 409 without calling the processor.
-PROCESSING is intermediate and is not committed separately. The final flush
-updates the modification timestamp before the response is built. An unexpected
-exception rolls back the transaction, leaving the pending payment retryable.
+1. The controller passes the authenticated merchant UUID to `PaymentService.process`.
+   Spring's `@Transactional` uses REQUIRED propagation. All repositories
+   participate in the same transaction.
+2. Lock the owned payment for writing and move it from PENDING to PROCESSING.
+   A concurrent retry waits and sees the terminal state after commit. It gets
+   409 without another processor call.
+3. Lock the wallet by authenticated merchant and stored payment currency.
+   Manual operations lock only the wallet, so they never reverse the order.
+   Competing payments and manual debits check the balance under that lock.
+   Missing or insufficient funds roll back to PENDING before simulation.
+4. Run the local, synchronous simulator. A decline commits FAILED without
+   changing the wallet. Approval sets SUCCESS, subtracts the exact stored
+   amount and inserts one immutable debit with the resulting balance.
+5. Flush before building the response so it includes the updated timestamp.
+   PROCESSING never commits separately. A runtime failure, including a failed
+   history insert, rolls back status, balance and history together.
 
-This design is for a local simulator. Holding a database lock during a remote
-call would block other requests, and rollback cannot undo an external charge.
-A real provider would require durable attempt tracking, provider-side
-idempotency and reconciliation of uncertain outcomes.
+Example fields from the newest history item after approval
+
+```json
+{
+  "type": "DEBIT",
+  "amount": 499.9500,
+  "resultingBalance": 75.3000,
+  "paymentId": "2912a737-283d-4732-8277-8011a8812113"
+}
+```
+
+### Interview questions
+
+- **Why lock both rows?** The payment lock prevents repeated processing.
+  The wallet lock prevents separate operations from spending the same funds.
+- **Can a client key collide with a payment UUID?** Manual entries use
+  `idempotency_key` scoped to the wallet. Payment debits use a separate
+  unique `payment_id`. A client can use the same text without affecting the debit.
+- **Does flushing commit a debit?** No. PostgreSQL can still roll back
+  flushed changes until the shared transaction commits.
+- **Can the simulator be replaced directly with a remote call?**
+  Holding a database lock during a remote call would block other requests,
+  and rollback cannot undo an external charge. A real provider would require
+  durable attempt tracking, provider-side idempotency and reconciliation of
+  uncertain outcomes.
 
 ### How creation retries work
 
@@ -363,10 +405,12 @@ requests, retries, concurrent inserts and committed PostgreSQL rows.
 No development database or local credentials
 are required.
 
-Run `.\mvnw.cmd -pl payment-service "-Dtest=PaymentLifecycleTests,PaymentProcessingTests" test`
+Run `.\mvnw.cmd -pl payment-service "-Dtest=PaymentLifecycleTests,PaymentProcessingTests,PaymentWalletIntegrationTests" test`
 for the lifecycle and processing tests. They cover both simulated outcomes,
 terminal state protection, rollback after a flushed write and concurrent
-HTTP requests waiting on the same PostgreSQL row.
+HTTP requests waiting on the same PostgreSQL row. The integration tests
+also upgrade a populated V3 schema inside the test container and verify
+that historical payments, wallet balances and manual entries survive V4.
 
 ## Development database
 
@@ -422,9 +466,20 @@ the volume. Restart with the same Compose up command.
 Flyway runs on application startup. V1 creates payments. V2 creates
 `merchant_api_keys` with a merchant UUID and a unique SHA-256 digest.
 V3 creates `wallets` and `wallet_transactions`.
+V4 adds a nullable foreign key from `wallet_transactions.payment_id` to
+`payments.id`. The unique constraint indexes that reference and permits
+at most one debit per payment. A check constraint requires either a manual
+key or a payment-linked debit. A PostgreSQL trigger checks linked entries
+on insert and update. The wallet and successful payment must share a
+merchant and currency, and the debit must equal the payment amount.
+The service creates the debit in the same transaction as the balance change.
+Existing manual entries retain their keys
+and omit `paymentId` in responses. Historical standalone successes remain
+unchanged with no retroactive debit. Pending payments processed after
+migration use the wallet workflow.
 Flyway records migrations in `public.flyway_schema_history`. Starting the service
 against an existing development database applies any pending migrations.
 Add the next migration under `payment-service/src/main/resources/db/migration/`
-using the pattern `V4__description.sql`. Leave applied migrations intact.
+using the pattern `V5__description.sql`. Leave applied migrations intact.
 Hibernate uses `ddl-auto=validate` to check mappings after Flyway runs.
 It does not create or update tables.

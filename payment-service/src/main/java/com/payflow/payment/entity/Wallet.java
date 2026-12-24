@@ -47,11 +47,15 @@ public class Wallet {
         updatedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
     }
 
-    public void debit(BigDecimal amount) {
+    public void requireSufficientFunds(BigDecimal amount) {
         validateAmount(amount);
         if (balance.compareTo(amount) < 0) {
             throw new WalletConflictException("Insufficient wallet balance.");
         }
+    }
+
+    public void debit(BigDecimal amount) {
+        requireSufficientFunds(amount);
         balance = balance.subtract(amount);
         updatedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
     }

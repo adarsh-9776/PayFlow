@@ -3,11 +3,16 @@ package com.payflow.payment.service;
 import com.payflow.payment.dto.CreatePaymentRequest;
 import com.payflow.payment.dto.PaymentResponse;
 import com.payflow.payment.entity.Payment;
+import com.payflow.payment.entity.Wallet;
+import com.payflow.payment.entity.WalletTransaction;
 import com.payflow.payment.exception.IdempotencyConflictException;
 import com.payflow.payment.exception.InvalidPaymentException;
 import com.payflow.payment.exception.PaymentNotFoundException;
+import com.payflow.payment.exception.WalletConflictException;
 import com.payflow.payment.processor.PaymentProcessor;
 import com.payflow.payment.repository.PaymentRepository;
+import com.payflow.payment.repository.WalletRepository;
+import com.payflow.payment.repository.WalletTransactionRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,10 +24,15 @@ public class PaymentService {
 
     private final PaymentRepository payments;
     private final PaymentProcessor processor;
+    private final WalletRepository wallets;
+    private final WalletTransactionRepository transactions;
 
-    public PaymentService(PaymentRepository payments, PaymentProcessor processor) {
+    public PaymentService(PaymentRepository payments, PaymentProcessor processor,
+                          WalletRepository wallets, WalletTransactionRepository transactions) {
         this.payments = payments;
         this.processor = processor;
+        this.wallets = wallets;
+        this.transactions = transactions;
     }
 
     public record CreationResult(PaymentResponse payment, boolean created) {
@@ -45,10 +55,20 @@ public class PaymentService {
 
     @Transactional
     public PaymentResponse process(UUID merchantId, UUID id) {
+        // Always lock the payment before its wallet. Manual operations lock only the wallet.
         Payment payment = payments.findForUpdate(merchantId, id).orElseThrow(PaymentNotFoundException::new);
         payment.startProcessing();
+        Wallet wallet = wallets.findByCurrencyForUpdate(merchantId, payment.getCurrency())
+                .orElseThrow(() -> new WalletConflictException("No wallet exists for the payment currency."));
+        wallet.requireSufficientFunds(payment.getAmount());
+
         boolean approved = processor.process(payment);
         payment.finishProcessing(approved);
+        if (approved) {
+            wallet.debit(payment.getAmount());
+            wallets.flush();
+            transactions.save(WalletTransaction.paymentDebit(wallet, payment));
+        }
         // Run the entity's timestamp callback before building the response.
         payments.flush();
         return PaymentResponse.from(payment);

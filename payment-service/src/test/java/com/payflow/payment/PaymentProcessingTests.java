@@ -1,9 +1,12 @@
 package com.payflow.payment;
 
+import com.payflow.payment.dto.WalletDtos.BalanceRequest;
 import com.payflow.payment.entity.Payment;
 import com.payflow.payment.enums.PaymentStatus;
+import com.payflow.payment.enums.WalletTransactionType;
 import com.payflow.payment.processor.SimulatedPaymentProcessor;
 import com.payflow.payment.repository.PaymentRepository;
+import com.payflow.payment.service.WalletService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -50,14 +53,18 @@ class PaymentProcessingTests {
     private final JdbcTemplate jdbc;
     private final SimulatedPaymentProcessor processor;
     private final TestMerchant merchant;
+    private final UUID walletId;
 
     PaymentProcessingTests(Environment environment, PaymentRepository payments, JdbcTemplate jdbc,
-                           SimulatedPaymentProcessor processor) {
+                           SimulatedPaymentProcessor processor, WalletService wallets) {
         endpoint = "http://127.0.0.1:" + environment.getRequiredProperty("local.server.port") + "/api/v1/payments/";
         this.payments = payments;
         this.jdbc = jdbc;
         this.processor = processor;
         this.merchant = new TestMerchant(jdbc);
+        walletId = wallets.create(merchant.id, "INR").id();
+        wallets.changeBalance(merchant.id, walletId, WalletTransactionType.CREDIT,
+                new BalanceRequest(new BigDecimal("200"), "INR"), "fund");
     }
 
     @ParameterizedTest
@@ -90,6 +97,7 @@ class PaymentProcessingTests {
         assertThat(payments.findById(original.getId()).orElseThrow())
                 .usingRecursiveComparison().isEqualTo(saved);
         verify(processor).process(any());
+        assertWalletOutcome(original.getId(), approved);
     }
 
     @Test
@@ -118,6 +126,7 @@ class PaymentProcessingTests {
         assertThat(response.body()).doesNotContain("Internal simulation failure");
         assertThat(payments.findById(original.getId()).orElseThrow())
                 .usingRecursiveComparison().isEqualTo(original);
+        assertWalletOutcome(original.getId(), false);
     }
 
     @Test
@@ -125,7 +134,9 @@ class PaymentProcessingTests {
         UUID id = createPayment().getId();
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
+        var blocker = new AtomicReference<Integer>();
         doAnswer(call -> {
+            blocker.set(jdbc.queryForObject("select pg_backend_pid()", Integer.class));
             entered.countDown();
             assertThat(release.await(20, TimeUnit.SECONDS)).isTrue();
             return call.callRealMethod();
@@ -140,8 +151,8 @@ class PaymentProcessingTests {
                 await().atMost(Duration.ofSeconds(10)).until(() -> jdbc.queryForObject("""
                         select exists (select 1 from pg_stat_activity
                             where datname = current_database() and wait_event_type = 'Lock'
-                              and query like '%payments%')
-                        """, Boolean.class));
+                              and ? = any(pg_blocking_pids(pid)) and query like '%payments%')
+                        """, Boolean.class, blocker.get()));
             } finally {
                 release.countDown();
             }
@@ -150,6 +161,15 @@ class PaymentProcessingTests {
         }
         verify(processor).process(any());
         assertThat(payments.findById(id).orElseThrow().getStatus()).isEqualTo(PaymentStatus.SUCCESS);
+        assertWalletOutcome(id, true);
+    }
+
+    private void assertWalletOutcome(UUID paymentId, boolean approved) {
+        assertThat(jdbc.queryForObject("select balance from wallets where id = ?", BigDecimal.class, walletId))
+                .isEqualByComparingTo(approved ? "76.5433" : "200");
+        assertThat(jdbc.queryForObject("""
+                select count(*) from wallet_transactions where wallet_id = ? and payment_id = ?
+                """, Integer.class, walletId, paymentId)).isEqualTo(approved ? 1 : 0);
     }
 
     private Payment createPayment() {

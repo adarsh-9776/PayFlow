@@ -21,6 +21,10 @@ public interface WalletRepository extends Repository<Wallet, UUID> {
 
     Optional<Wallet> findByMerchantIdAndCurrency(UUID merchantId, String currency);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select w from Wallet w where w.merchantId = :merchantId and w.currency = :currency")
+    Optional<Wallet> findByCurrencyForUpdate(UUID merchantId, String currency);
+
     Optional<Wallet> findByMerchantIdAndId(UUID merchantId, UUID id);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
