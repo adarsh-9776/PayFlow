@@ -6,6 +6,7 @@ import com.payflow.payment.entity.Payment;
 import com.payflow.payment.entity.Wallet;
 import com.payflow.payment.entity.WalletTransaction;
 import com.payflow.payment.enums.PaymentStatus;
+import com.payflow.payment.event.FinancialEvents;
 import com.payflow.payment.exception.IdempotencyConflictException;
 import com.payflow.payment.exception.InvalidPaymentException;
 import com.payflow.payment.exception.PaymentNotFoundException;
@@ -29,14 +30,17 @@ public class PaymentService {
     private final WalletRepository wallets;
     private final WalletTransactionRepository transactions;
     private final RefundRepository refunds;
+    private final FinancialEvents events;
 
     public PaymentService(PaymentRepository payments, PaymentProcessor processor,
-                          WalletRepository wallets, WalletTransactionRepository transactions, RefundRepository refunds) {
+                          WalletRepository wallets, WalletTransactionRepository transactions,
+                          RefundRepository refunds, FinancialEvents events) {
         this.payments = payments;
         this.processor = processor;
         this.wallets = wallets;
         this.transactions = transactions;
         this.refunds = refunds;
+        this.events = events;
     }
 
     public record CreationResult(PaymentResponse payment, boolean created) {
@@ -75,6 +79,7 @@ public class PaymentService {
         }
         // Run the entity's timestamp callback before building the response.
         payments.flush();
+        events.paymentProcessed(payment);
         return PaymentResponse.from(payment, BigDecimal.ZERO, approved);
     }
 

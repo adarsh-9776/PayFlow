@@ -1,20 +1,20 @@
 # PayFlow
 
-PayFlow is a distributed payment processing portfolio project. Phase 1.10
-adds synchronous transfers between simulated merchant wallets. The service
+PayFlow is a distributed payment processing portfolio project. Phase 1.11
+publishes simulated financial outcomes through a PostgreSQL outbox and Apache Kafka.
+The service supports synchronous transfers between simulated merchant wallets. It
 also supports full and partial refunds of wallet-funded payments. An approved
 payment debits the authenticated merchant's wallet in the payment currency.
 Creating a payment neither reserves nor deducts funds.
 The simulator never contacts a payment provider or moves real money.
 
 The root Maven POM manages common build settings. Each future service will
-have its own module and executable JAR. Kafka events and Redis caching are
-planned for later phases.
+have its own module and executable JAR. The publisher and consumer run in payment-service.
 
 ## Merchant authentication
 
 Run the development database and service as described below first. Flyway
-must apply V2 before provisioning and V6 before running the integrated workflow. Only GET `/actuator/health` is public.
+must apply V2 before provisioning and V7 before running the integrated workflow. Only GET `/actuator/health` is public.
 All payment and wallet requests require a single `X-API-Key` header. Use synthetic data
 only. Never send card numbers, security codes or bank credentials.
 
@@ -593,6 +593,141 @@ The Maven Wrapper 3.3.4 downloads Maven 3.9.11. Spring Boot 4.2.0 manages
 JUnit 6.1.3, Spring Data JPA, Hibernate, PostgreSQL JDBC, Flyway and Testcontainers.
 Run the following PowerShell commands from the repository root.
 
+## Apache Kafka and the transactional outbox
+
+The payment, refund and transfer services call FinancialEvents inside the
+existing PostgreSQL transaction. MANDATORY propagation requires that transaction.
+V7 stores the financial change and the JSON outbox row together. Either both
+commit or both roll back. A unique aggregate type and UUID pair protects the
+single terminal event per aggregate in v1. Equivalent retries return early.
+Pending payments, rejected requests and manual wallet operations produce
+no events. A simulated decline commits FAILED and a failure event. A processor
+exception rolls back. V7 starts with empty event tables and skips historical data.
+
+### Local KRaft broker
+
+Use the private local environment file described below. The standard service
+startup applies pending migrations to the selected database. Use a disposable
+database for experiments. Check for a free port before starting the broker.
+
+```powershell
+Get-NetTCPConnection -LocalPort 19092 -State Listen -ErrorAction SilentlyContinue
+docker compose up -d --wait kafka
+docker compose ps kafka
+docker compose exec -T kafka /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server kafka:29092 describe --status
+```
+
+Start Java using the instructions below. Spring Kafka creates the main topic
+and its .DLT topic. Process a simulated payment, then inspect the topic and
+the consumer group's committed offsets.
+
+```powershell
+docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --describe --topic payflow.financial.v1
+docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:29092 --describe --group payflow-receipts-v1
+docker compose stop kafka
+docker compose up -d --wait kafka
+```
+
+Stop Java with Ctrl+C and use `docker compose stop kafka` to retain the
+Kafka data volume. The pinned apache/kafka:4.4.0 image runs a single KRaft
+broker and controller. Compose publishes only 127.0.0.1:19092. The internal
+listener is kafka:29092 and the controller uses port 9093 on the Docker
+network. Keep that network private. Set PAYFLOW_KAFKA_PORT in both environments
+when changing ports. PAYFLOW_KAFKA_BOOTSTRAP overrides Java's address.
+PAYFLOW_EVENTS_ENABLED=false pauses delivery while financial writes continue
+to accumulate pending events.
+
+### Version 1 envelope
+
+```json
+{
+  "eventId": "0464d2c1-3c96-46a5-bfaa-e57fc0669185",
+  "eventType": "PAYMENT_SUCCEEDED",
+  "schemaVersion": 1,
+  "aggregateType": "PAYMENT",
+  "aggregateId": "286c2518-dd7c-4a09-841a-117709a67df2",
+  "createdAt": "2026-12-24T12:00:00Z",
+  "amount": 2.3456,
+  "currency": "INR",
+  "references": {
+    "merchantId": "3e48af61-517d-45b6-bc15-06b7f123d3c1",
+    "paymentId": "286c2518-dd7c-4a09-841a-117709a67df2"
+  }
+}
+```
+
+| eventType | Aggregate key | References |
+| --- | --- | --- |
+| PAYMENT_SUCCEEDED | Payment UUID | merchantId, paymentId |
+| PAYMENT_FAILED | Payment UUID | merchantId, paymentId |
+| REFUND_COMPLETED | Refund UUID | merchantId, paymentId, refundId |
+| WALLET_TRANSFER_COMPLETED | Transfer UUID | senderWalletId, receiverWalletId, transferId |
+
+The publisher sends the stored JSON as UTF-8. Use a decimal parser for the
+amount. References are internal UUIDs. The allowlist excludes API keys,
+idempotency keys, balances and refund reasons. Keep event data private.
+
+### Delivery and interview questions
+
+- **Why an outbox?** A broker outage during a payment could otherwise lose
+  its notification. Only committed outbox rows are visible to the scheduler.
+  Financial requests avoid broker I/O. There are no event management routes.
+- **How do publishers coordinate?** Every two seconds after the previous
+  poll finishes, a worker processes up to ten eligible rows, one transaction
+  per attempt. FOR UPDATE SKIP LOCKED allows other workers to progress.
+  Only the outbox row stays locked during the send. PostgreSQL releases the
+  lock on rollback or session termination. A hung session can delay recovery.
+  Tests verify release through transaction rollback. Actual process termination
+  and a broker restart during an in-flight send remain untested.
+- **What happens after a timeout?** The producer uses all acknowledgements
+  and idempotence. Defaults allow 3 seconds for blocking, 3 seconds per
+  request, 8 seconds for delivery and 10 seconds for the acknowledgement
+  wait. A failed attempt ends the batch and persists a generic error.
+  Retries continue with delays of 1, 2, 4 seconds and so on up to 60 seconds.
+  A failed event moves behind already eligible rows because polling orders
+  by next retry time and UUID. One failure can delay a batch until the next
+  poll. Persistent broker outages can grow the backlog.
+  Use PAYFLOW_OUTBOX_BATCH, PAYFLOW_OUTBOX_POLL_MS, PAYFLOW_OUTBOX_RETRY_MS
+  and PAYFLOW_OUTBOX_MAX_RETRY_MS to tune polling. Monitor pending age,
+  attempts, last_error, consumer lag and dead letters.
+- **Why at-least-once?** A crash after broker acknowledgement but before
+  the PUBLISHED commit leaves the row eligible. The next attempt reuses
+  the stored event UUID. Producer idempotence covers protocol retries.
+  Application sends can still repeat across crashes or ambiguous timeouts.
+- **What determines order?** The producer keys records by aggregate UUID.
+  Kafka appends records to partitions within a topic. Each offset identifies
+  a position within one partition. The three local partitions allow parallel
+  consumption. Multiple publishers, retries and separate payment and refund
+  keys preclude global and causal ordering guarantees.
+  Even with a shared aggregate key, a delayed retry can arrive after a later
+  send. Version 1 permits only one distinct terminal event per aggregate.
+- **How do consumers handle duplicates?** The payflow-receipts-v1 group
+  shares partitions. A listener validates the envelope and inserts one
+  processed_events receipt per group and event ID using ON CONFLICT DO NOTHING.
+  The receipt is the entire side effect. The PostgreSQL commit precedes the
+  listener container's record offset commit. Replays leave balances alone.
+  Changing PAYFLOW_EVENTS_GROUP creates a separate receipt namespace.
+- **What happens to poison records?** After the first attempt and two
+  retries 500 ms apart, the handler waits for a broker acknowledgement on
+  payflow.financial.v1.DLT before advancing. A failed recovery can redeliver.
+  The notice carries source topic, partition, offset and a generic error.
+  Authorized operators need the retained source record for investigation
+  and replay. Database outages can also route valid records to this topic.
+  Review notices before source retention expires.
+
+PAYFLOW_EVENTS_TOPIC, PAYFLOW_EVENTS_PARTITIONS and PAYFLOW_EVENTS_REPLICAS
+configure topic creation. Local PLAINTEXT and replication factor one are
+for synthetic data. Production requires authenticated encrypted connections,
+topic ACLs, independent replicas, minimum in-sync replica settings, monitoring,
+backups and retention policies for both tables. Deleting receipts too early
+allows duplicate side effects. Kafka acknowledgement and PostgreSQL commit
+are separate steps. Delivery is at least once under eventual recovery.
+Published rows and receipts accumulate until an operator archives them.
+Removing published rows also removes their logical uniqueness guard.
+Start Kafka before the first application launch so Spring can provision
+both topics. If initial provisioning fails, restore the broker and restart
+the application or provision both topics before retrying delivery.
+
 ## Build and test
 
 ```powershell
@@ -601,6 +736,10 @@ Run the following PowerShell commands from the repository root.
 
 For tests alone, use `.\mvnw.cmd test`. On Linux or macOS use `sh ./mvnw`.
 The first run requires internet access for dependencies and Docker images.
+The default test profile disables delivery. KafkaEventTests and ScheduledEventTests
+enable dedicated Kafka and PostgreSQL Testcontainers with dynamic connections.
+Run `.\mvnw.cmd -pl payment-service "-Dtest=KafkaEventTests,ScheduledEventTests,FinancialOutboxTests" test`
+for focused tests. The upgrade test also migrates a populated V6 schema to V7.
 
 `@SpringBootTest` runs the application entry point so both tests and the
 packaged service use UTC as the JVM default before JDBC connects. This avoids
@@ -655,8 +794,8 @@ Java. Use a dedicated terminal and close it after stopping the service.
 
 ```powershell
 Get-Content .env | ForEach-Object {
-    if ($_ -match '^(PAYFLOW_DB_(USER|PASSWORD|PORT))=(.+)$') {
-        [Environment]::SetEnvironmentVariable($Matches[1], $Matches[3], 'Process')
+    if ($_ -match '^(PAYFLOW_(?:DB|KAFKA|OUTBOX|EVENTS)_[A-Z_]+)=(.+)$') {
+        [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process')
     }
 }
 java -jar payment-service/target/payment-service-0.0.1-SNAPSHOT.jar
@@ -709,6 +848,6 @@ manual, payment and refund entries survive without retroactive transfers.
 Flyway records migrations in `public.flyway_schema_history`. Starting the service
 against an existing development database applies any pending migrations.
 Add the next migration under `payment-service/src/main/resources/db/migration/`
-using the pattern `V7__description.sql`. Leave applied migrations intact.
+using the pattern `V8__description.sql`. Leave applied migrations intact.
 Hibernate uses `ddl-auto=validate` to check mappings after Flyway runs.
 It does not create or update tables.

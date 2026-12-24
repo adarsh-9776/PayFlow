@@ -6,6 +6,7 @@ import com.payflow.payment.dto.RefundDtos.RefundResponse;
 import com.payflow.payment.entity.Refund;
 import com.payflow.payment.entity.WalletTransaction;
 import com.payflow.payment.enums.PaymentStatus;
+import com.payflow.payment.event.FinancialEvents;
 import com.payflow.payment.exception.InvalidPaymentException;
 import com.payflow.payment.exception.PaymentNotFoundException;
 import com.payflow.payment.exception.RefundConflictException;
@@ -32,13 +33,15 @@ public class RefundService {
     private final RefundRepository refunds;
     private final WalletRepository wallets;
     private final WalletTransactionRepository transactions;
+    private final FinancialEvents events;
 
     public RefundService(PaymentRepository payments, RefundRepository refunds, WalletRepository wallets,
-                         WalletTransactionRepository transactions) {
+                         WalletTransactionRepository transactions, FinancialEvents events) {
         this.payments = payments;
         this.refunds = refunds;
         this.wallets = wallets;
         this.transactions = transactions;
+        this.events = events;
     }
 
     public record CreationResult(RefundResponse refund, boolean created) {
@@ -79,6 +82,7 @@ public class RefundService {
         wallet.credit(refund.getAmount());
         wallets.flush();
         transactions.saveAndFlush(WalletTransaction.refundCredit(wallet, refund));
+        events.refundCompleted(merchantId, refund);
         return new CreationResult(RefundResponse.from(refund), true);
     }
 

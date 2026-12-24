@@ -82,5 +82,18 @@ class WalletTransferMigrationTests {
                 values (gen_random_uuid(), ?, 'DEBIT', 3, 4, ?, now()),
                        (gen_random_uuid(), ?, 'CREDIT', 3, 3, ?, now())
                 """, sender, transfer, receiver, transfer)).isEqualTo(2);
+
+        // Upgrade a complete V6 ledger without sending events for historical operations.
+        var balances = jdbc.queryForList(wallets);
+        var ledger = jdbc.queryForList(entries);
+        var originalTransfer = jdbc.queryForMap("select * from transfer_upgrade.wallet_transfers");
+        assertThat(migration.target("7").load().migrate().migrationsExecuted).isOne();
+        assertThat(jdbc.queryForList(wallets)).isEqualTo(balances);
+        assertThat(jdbc.queryForList(entries)).isEqualTo(ledger);
+        assertThat(jdbc.queryForMap("select * from transfer_upgrade.payments")).isEqualTo(paid);
+        assertThat(jdbc.queryForMap("select * from transfer_upgrade.refunds")).isEqualTo(returned);
+        assertThat(jdbc.queryForMap("select * from transfer_upgrade.wallet_transfers")).isEqualTo(originalTransfer);
+        assertThat(jdbc.queryForList("select * from transfer_upgrade.outbox_events")).isEmpty();
+        assertThat(jdbc.queryForList("select * from transfer_upgrade.processed_events")).isEmpty();
     }
 }

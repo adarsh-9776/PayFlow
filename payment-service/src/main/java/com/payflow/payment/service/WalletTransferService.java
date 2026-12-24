@@ -6,6 +6,7 @@ import com.payflow.payment.dto.TransferDtos.TransferResponse;
 import com.payflow.payment.entity.Wallet;
 import com.payflow.payment.entity.WalletTransaction;
 import com.payflow.payment.entity.WalletTransfer;
+import com.payflow.payment.event.FinancialEvents;
 import com.payflow.payment.exception.InvalidWalletException;
 import com.payflow.payment.exception.WalletConflictException;
 import com.payflow.payment.exception.WalletNotFoundException;
@@ -30,13 +31,16 @@ public class WalletTransferService {
     private final WalletTransferRepository transfers;
     private final WalletTransactionRepository transactions;
     private final EntityManager entityManager;
+    private final FinancialEvents events;
 
     public WalletTransferService(WalletRepository wallets, WalletTransferRepository transfers,
-                                 WalletTransactionRepository transactions, EntityManager entityManager) {
+                                 WalletTransactionRepository transactions, EntityManager entityManager,
+                                 FinancialEvents events) {
         this.wallets = wallets;
         this.transfers = transfers;
         this.transactions = transactions;
         this.entityManager = entityManager;
+        this.events = events;
     }
 
     public record CreationResult(TransferResponse transfer, boolean created) {
@@ -83,6 +87,7 @@ public class WalletTransferService {
         transfers.saveAndFlush(transfer);
         transactions.saveAndFlush(WalletTransaction.transferEntry(sender, transfer));
         transactions.saveAndFlush(WalletTransaction.transferEntry(receiver, transfer));
+        events.transferCompleted(transfer);
         return new CreationResult(TransferResponse.from(transfer), true);
     }
 

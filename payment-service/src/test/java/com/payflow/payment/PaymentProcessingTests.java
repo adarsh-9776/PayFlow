@@ -98,6 +98,8 @@ class PaymentProcessingTests {
                 .usingRecursiveComparison().isEqualTo(saved);
         verify(processor).process(any());
         assertWalletOutcome(original.getId(), approved);
+        assertThat(jdbc.queryForList("select event_type from outbox_events where aggregate_id = ?",
+                String.class, original.getId())).containsExactly(approved ? "PAYMENT_SUCCEEDED" : "PAYMENT_FAILED");
     }
 
     @Test
