@@ -6,6 +6,7 @@ import com.payflow.payment.entity.Payment;
 import com.payflow.payment.exception.IdempotencyConflictException;
 import com.payflow.payment.exception.InvalidPaymentException;
 import com.payflow.payment.exception.PaymentNotFoundException;
+import com.payflow.payment.processor.PaymentProcessor;
 import com.payflow.payment.repository.PaymentRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,9 +18,11 @@ import java.util.UUID;
 public class PaymentService {
 
     private final PaymentRepository payments;
+    private final PaymentProcessor processor;
 
-    public PaymentService(PaymentRepository payments) {
+    public PaymentService(PaymentRepository payments, PaymentProcessor processor) {
         this.payments = payments;
+        this.processor = processor;
     }
 
     public record CreationResult(PaymentResponse payment, boolean created) {
@@ -38,6 +41,17 @@ public class PaymentService {
             throw new IdempotencyConflictException();
         }
         return new CreationResult(PaymentResponse.from(payment), inserted == 1);
+    }
+
+    @Transactional
+    public PaymentResponse process(UUID id) {
+        Payment payment = payments.findByIdForUpdate(id).orElseThrow(PaymentNotFoundException::new);
+        payment.startProcessing();
+        boolean approved = processor.process(payment);
+        payment.finishProcessing(approved);
+        // Run the entity's timestamp callback before building the response.
+        payments.flush();
+        return PaymentResponse.from(payment);
     }
 
     @Transactional(readOnly = true)

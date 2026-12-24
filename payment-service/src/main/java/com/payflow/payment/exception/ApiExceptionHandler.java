@@ -40,6 +40,11 @@ public class ApiExceptionHandler {
         return error(HttpStatus.CONFLICT, exception.getMessage());
     }
 
+    @ExceptionHandler(InvalidPaymentStateException.class)
+    ResponseEntity<ApiError> invalidState(InvalidPaymentStateException exception) {
+        return error(HttpStatus.CONFLICT, exception.getMessage());
+    }
+
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
     ResponseEntity<ApiError> unsupportedMediaType() {
         return error(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Use application/json for payment requests.");

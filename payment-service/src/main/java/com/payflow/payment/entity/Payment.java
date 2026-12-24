@@ -1,6 +1,7 @@
 package com.payflow.payment.entity;
 
 import com.payflow.payment.enums.PaymentStatus;
+import com.payflow.payment.exception.InvalidPaymentStateException;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -52,12 +53,11 @@ public class Payment {
     protected Payment() {
     }
 
-    public Payment(UUID merchantId, BigDecimal amount, String currency,
-                   PaymentStatus status, String idempotencyKey) {
+    public Payment(UUID merchantId, BigDecimal amount, String currency, String idempotencyKey) {
         this.merchantId = merchantId;
         this.amount = amount.setScale(4, RoundingMode.UNNECESSARY);
         this.currency = currency;
-        this.status = status;
+        this.status = PaymentStatus.PENDING;
         this.idempotencyKey = idempotencyKey;
     }
 
@@ -104,7 +104,17 @@ public class Payment {
         return updatedAt;
     }
 
-    public void setStatus(PaymentStatus status) {
-        this.status = status;
+    public void startProcessing() {
+        if (status != PaymentStatus.PENDING) {
+            throw new InvalidPaymentStateException();
+        }
+        status = PaymentStatus.PROCESSING;
+    }
+
+    public void finishProcessing(boolean approved) {
+        if (status != PaymentStatus.PROCESSING) {
+            throw new InvalidPaymentStateException();
+        }
+        status = approved ? PaymentStatus.SUCCESS : PaymentStatus.FAILED;
     }
 }

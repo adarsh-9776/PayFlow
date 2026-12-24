@@ -1,9 +1,8 @@
 # PayFlow
 
-PayFlow is a distributed payment processing portfolio project. Phase 1.4
-supports creating and retrieving payment records. A new payment remains
-PENDING. Actual payment processing is not implemented. The service does not
-contact a payment provider or transfer money.
+PayFlow is a distributed payment processing portfolio project. Phase 1.5
+supports creating, retrieving and simulating the processing of payment records.
+The simulator never contacts a payment provider or transfers money.
 
 The root Maven POM manages common build settings. Each future service will
 have its own module and executable JAR. Kafka events and Redis caching are
@@ -14,8 +13,9 @@ planned for later phases.
 Run the service as described below. The base URL is `http://127.0.0.1:8081`.
 This local API has no authentication or authorization. A supplied merchant ID
 is untrusted input used to scope keys. It does not establish ownership.
-Anyone who can reach the API and knows a payment UUID can retrieve that record.
-Use synthetic data only.
+Anyone who can reach the API and knows a payment UUID can retrieve it or
+process it while pending. Use synthetic data only. Never send card numbers,
+security codes, bank credentials or other financial secrets.
 
 ### Create a payment
 
@@ -81,7 +81,70 @@ Example conflict response
 }
 ```
 
-### How retries work
+### Process a payment locally
+
+Send `POST /api/v1/payments/{id}/process` with the UUID returned by creation.
+Do not send a body. The payment ID identifies the operation.
+
+```powershell
+curl.exe -i -X POST http://127.0.0.1:8081/api/v1/payments/2912a737-283d-4732-8277-8011a8812113/process
+```
+
+Example HTTP 200 response for an approval
+
+```json
+{
+  "id": "2912a737-283d-4732-8277-8011a8812113",
+  "merchantId": "b6cae906-9783-4cd1-baea-26f30aece320",
+  "amount": 499.9500,
+  "currency": "INR",
+  "status": "SUCCESS",
+  "createdAt": "2026-12-24T10:00:00Z",
+  "updatedAt": "2026-12-24T10:01:00Z"
+}
+```
+
+The simulator approves by default. For a deterministic decline, set
+`$env:PAYFLOW_SIMULATION_APPROVED = 'false'` before starting Java in a
+dedicated PowerShell session. Process a new pending payment. A decline
+also returns HTTP 200 with the same response fields and `"status": "FAILED"`.
+Close that shell to discard the override. Clients cannot select the outcome.
+
+| Processing result | HTTP status |
+| --- | --- |
+| Simulation completed with SUCCESS or FAILED | 200 |
+| Malformed payment ID or unexpected request body | 400 |
+| Payment does not exist | 404 |
+| Payment is no longer PENDING | 409 |
+| Unexpected processor error, transaction rolled back | 500 |
+
+Example response for a repeated processing request
+
+```json
+{"status":409,"message":"The payment cannot be processed in its current state."}
+```
+
+### Lifecycle and concurrency
+
+The entity allows only `PENDING → PROCESSING → SUCCESS` or
+`PENDING → PROCESSING → FAILED`. Both outcomes are terminal.
+The service uses the Strategy pattern. It depends on the `PaymentProcessor`
+interface and receives `SimulatedPaymentProcessor` through its constructor.
+The processor reports approval or decline. The entity owns the transition rules.
+
+Processing runs in one database transaction. A pessimistic write lock on the
+payment row makes concurrent requests wait. After the first commit, the next
+request sees a terminal status and returns 409 without calling the processor.
+PROCESSING is intermediate and is not committed separately. The final flush
+updates the modification timestamp before the response is built. An unexpected
+exception rolls back the transaction, leaving the pending payment retryable.
+
+This design is for a local simulator. Holding a database lock during a remote
+call would block other requests, and rollback cannot undo an external charge.
+A real provider would require durable attempt tracking, provider-side
+idempotency and reconciliation of uncertain outcomes.
+
+### How creation retries work
 
 `PaymentController` exchanges request and response DTOs. `PaymentService`
 validates input before writing and runs creation in one transaction.
@@ -97,7 +160,7 @@ GET runs in a read-only transaction. The API never returns the key.
 The persistence layer uses three packages under `com.payflow.payment`.
 
 - `entity.Payment` maps one payment to the `payments` table.
-- `enums.PaymentStatus` defines the stored status names. It does not enforce transitions.
+- `enums.PaymentStatus` defines the stored status names. The entity enforces transitions.
 - `repository.PaymentRepository` extends `JpaRepository<Payment, UUID>`.
   `findByMerchantId` returns a list. `findByMerchantIdAndIdempotencyKey`
   returns an optional payment for one merchant and key.
@@ -151,6 +214,11 @@ roll back each test transaction. API tests use a random loopback port and
 unique merchant IDs to exercise HTTP requests, retries, concurrent inserts
 and committed PostgreSQL rows. No development database or local credentials
 are required.
+
+Run `.\mvnw.cmd -pl payment-service "-Dtest=PaymentLifecycleTests,PaymentProcessingTests" test`
+for the lifecycle and processing tests. They cover both simulated outcomes,
+terminal state protection, rollback after a flushed write and concurrent
+HTTP requests waiting on the same PostgreSQL row.
 
 ## Development database
 

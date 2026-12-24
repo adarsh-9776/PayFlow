@@ -1,7 +1,9 @@
 package com.payflow.payment.repository;
 
 import com.payflow.payment.entity.Payment;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
@@ -19,6 +21,10 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
             ON CONFLICT (merchant_id, idempotency_key) DO NOTHING
             """, nativeQuery = true)
     int insertIfAbsent(UUID merchantId, BigDecimal amount, String currency, String key);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Payment p where p.id = :id")
+    Optional<Payment> findByIdForUpdate(UUID id);
 
     List<Payment> findByMerchantId(UUID merchantId);
 

@@ -52,7 +52,14 @@ class PaymentRepositoryTests {
     void savesAndReloadsPaymentDetails(PaymentStatus status) {
         UUID merchantId = UUID.randomUUID();
         BigDecimal amount = new BigDecimal("123456789012345.6789");
-        Payment payment = payments.saveAndFlush(new Payment(merchantId, amount, "INR", status, "order-1"));
+        Payment payment = new Payment(merchantId, amount, "INR", "order-1");
+        if (status != PaymentStatus.PENDING) {
+            payment.startProcessing();
+        }
+        if (status == PaymentStatus.SUCCESS || status == PaymentStatus.FAILED) {
+            payment.finishProcessing(status == PaymentStatus.SUCCESS);
+        }
+        payments.saveAndFlush(payment);
         UUID id = payment.getId();
         assertThat(id).isNotNull();
         entityManager.clear();
@@ -74,7 +81,7 @@ class PaymentRepositoryTests {
     void updatesOnlyTheModificationTimestampOnChange() {
         Payment payment = payments.saveAndFlush(newPayment(UUID.randomUUID(), "order-1"));
         var createdAt = payment.getCreatedAt();
-        payment.setStatus(PaymentStatus.PROCESSING);
+        payment.startProcessing();
         payments.flush();
         entityManager.clear();
 
@@ -87,8 +94,7 @@ class PaymentRepositoryTests {
     @ParameterizedTest
     @ValueSource(strings = {"0", "-0.0001"})
     void rejectsNonPositiveAmounts(String amount) {
-        Payment payment = new Payment(UUID.randomUUID(), new BigDecimal(amount), "USD",
-                PaymentStatus.PENDING, "order-1");
+        Payment payment = new Payment(UUID.randomUUID(), new BigDecimal(amount), "USD", "order-1");
         assertThatThrownBy(() -> payments.saveAndFlush(payment))
                 .isInstanceOf(DataIntegrityViolationException.class)
                 .hasStackTraceContaining("payments_positive_amount");
@@ -97,7 +103,7 @@ class PaymentRepositoryTests {
     @Test
     void rejectsAmountsThatWouldRequireRounding() {
         assertThatThrownBy(() -> new Payment(UUID.randomUUID(), new BigDecimal("1.23456"),
-                "USD", PaymentStatus.PENDING, "order-1")).isInstanceOf(ArithmeticException.class);
+                "USD", "order-1")).isInstanceOf(ArithmeticException.class);
     }
 
     @Test
@@ -129,7 +135,7 @@ class PaymentRepositoryTests {
 
     @Test
     void rejectsInvalidCurrencyCodes() {
-        Payment payment = new Payment(UUID.randomUUID(), BigDecimal.TEN, "U1", PaymentStatus.PENDING, "order-1");
+        Payment payment = new Payment(UUID.randomUUID(), BigDecimal.TEN, "U1", "order-1");
         assertThatThrownBy(() -> payments.saveAndFlush(payment))
                 .isInstanceOf(DataIntegrityViolationException.class)
                 .hasStackTraceContaining("payments_currency_format");
@@ -144,6 +150,6 @@ class PaymentRepositoryTests {
     }
 
     private Payment newPayment(UUID merchantId, String key) {
-        return new Payment(merchantId, BigDecimal.TEN, "USD", PaymentStatus.PENDING, key);
+        return new Payment(merchantId, BigDecimal.TEN, "USD", key);
     }
 }

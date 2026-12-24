@@ -2,6 +2,7 @@ package com.payflow.payment.controller;
 
 import com.payflow.payment.dto.CreatePaymentRequest;
 import com.payflow.payment.dto.PaymentResponse;
+import com.payflow.payment.exception.InvalidPaymentException;
 import com.payflow.payment.service.PaymentService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -12,6 +13,8 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.util.UUID;
 
@@ -35,6 +38,14 @@ public class PaymentController {
             return ResponseEntity.created(location).body(result.payment());
         }
         return ResponseEntity.ok(result.payment());
+    }
+
+    @PostMapping("/{id}/process")
+    public PaymentResponse process(@PathVariable UUID id, InputStream body) throws IOException {
+        if (body.read() != -1) {
+            throw new InvalidPaymentException("Payment processing does not accept a request body.");
+        }
+        return payments.process(id);
     }
 
     @GetMapping("/{id}")
