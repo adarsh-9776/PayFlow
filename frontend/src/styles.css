@@ -159,3 +159,21 @@ td:last-child, th:last-child { text-align: right; }
   th, td { padding: 10px 5px; font-size: 11px; }
   .distribution ul { grid-template-columns: 1fr; }
 }
+
+button:disabled { opacity: .7; cursor: not-allowed; }
+.balances { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: 14px; margin-top: 14px; }
+.balances > div { background: #eff6ff; border-radius: 10px; padding: 14px; color: #1e40af; }
+.balances strong { display: block; font-size: 20px; color: #0f172a; overflow-wrap: anywhere; }
+.live-table :is(th, td) { display: table-cell; }
+@media (max-width: 640px) {
+  header { gap: 9px; }
+  .live-table thead { position: absolute; clip-path: inset(50%); }
+  .live-table tbody, .live-table tr { display: block; }
+  .live-table tr { border-top: 1px solid var(--line); padding: 12px; }
+  .live-table td {
+    display: flex; justify-content: space-between; gap: 12px; text-align: right;
+    border: 0; white-space: normal; overflow-wrap: anywhere; font-size: 13px; padding: 4px;
+  }
+  .live-table td::before { content: attr(data-label); flex-shrink: 0; font-weight: 600; }
+  .simulation { padding: 5px 7px; }
+}

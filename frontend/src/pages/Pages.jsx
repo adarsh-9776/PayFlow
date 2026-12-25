@@ -63,21 +63,6 @@ export function Settings() {
   )
 }
 
-export function Access() {
-  return (
-    <main className="center">
-      <section className="card">
-        <title>Merchant access | PayFlow</title>
-        <img src="/mark.svg" width="48" alt="PayFlow" />
-        <h1>Merchant access</h1>
-        <p>Simulation mode · Preview only</p>
-        <p>Merchant sign-in is not connected yet. Explore the sample workspace without providing an API key.</p>
-        <Link className="button" to="/preview/dashboard">Open preview <ArrowRight size={17} /></Link>
-      </section>
-    </main>
-  )
-}
-
 export function NotFound() {
   return (
     <main className="center">
@@ -89,4 +74,13 @@ export function NotFound() {
       </section>
     </main>
   )
+}
+
+export function SessionInfo() {
+  return <section className="card p-6">
+    <h1>Settings</h1>
+    <p className="mt-4">Local merchant session · Read only · Simulation mode</p>
+    <p>Reload or log out to clear this session. Logout does not revoke the server key.</p>
+    <p>Wallet, payment, refund and transfer actions are unavailable.</p>
+  </section>
 }

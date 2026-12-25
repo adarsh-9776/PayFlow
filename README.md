@@ -1,6 +1,6 @@
 # PayFlow
 
-PayFlow is a Java backend portfolio project with a React preview for **simulated payments only**.
+PayFlow is a Java backend portfolio project with a read-only React dashboard for **simulated payments only**.
 It never contacts a payment provider or moves real money. The problem it addresses
 is keeping balances, transaction history and events consistent when a request is
 retried, two operations compete for the same balance, or Kafka is unavailable.
@@ -31,17 +31,22 @@ Omit status for all payments. Both lists require X-API-Key, accept sizes 1–100
 share the Redis quota and return items, page, size and totalElements. V8 adds the
 merchant payment history index. Rebuild old application images to use these routes.
 
-**React preview (Phase 2.2).** From [frontend](frontend/README.md), run
-`npm ci` and `npm run dev`, then open http://127.0.0.1:5173/.
-The preview uses sample data and needs no running backend. The development
-proxy is ready for future integration. Docker and Kubernetes remain backend workflows.
+**Local merchant dashboard (Phase 2.3).** From [frontend](frontend/README.md),
+run `npm ci` and `npm run dev`, then open http://127.0.0.1:5173/access.
+Explore sample data offline or start the backend and enter a disposable demo key.
+The loopback Vite proxy forwards the two authenticated listings to 127.0.0.1:8081.
+Wallet HTTP 200 validates access. Each refresh reads up to 20 wallets and the
+20 newest payments. Activity, status counts and per-currency refund sums cover
+only the loaded records. Original decimal tokens and scaled BigInt units preserve
+four-place precision. Live access requires native JSON reviver source tokens,
+JSON.rawJSON and BigInt. Failed reads never substitute sample data.
 
-For future loopback-only access, use a manually entered key held
-only in memory until logout or reload. JavaScript can read it. Public use requires
-a separate approved session design. Preserve monetary JSON tokens without converting
-them to JavaScript Number. Confirm the manually entered destination UUID before
-sending funds. It does not verify identity. See [browser decisions](docs/API.md#browser-integration-decisions).
-No login, public wallet directory or new CORS policy is included.
+Logout cancels requests. Reload, logout or a 401 clears the in-memory session.
+429 responses require waiting before manual retry. Network and dependency
+failures do not imply invalid credentials. Browser JavaScript can access keys.
+Public deployment requires an approved [session design](docs/ARCHITECTURE.md#browser-security-proposal).
+No financial forms, public wallet directory or new CORS policy are included.
+Docker and Kubernetes remain backend workflows.
 
 ## Run the complete stack in Docker
 

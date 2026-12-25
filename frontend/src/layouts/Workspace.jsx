@@ -1,3 +1,4 @@
+import { useSession } from '../context/Session'
 import { useEffect, useRef } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
@@ -14,39 +15,41 @@ export const sections = [
   { path: 'transactions', label: 'Transactions', icon: ReceiptText },
 ]
 
-function Sidebar({ close }) {
+function Sidebar({ close, live }) {
+  const prefix = live ? '' : '/preview'
   return (
     <div className="sidebar">
       <div className="flex items-center justify-between">
-        <Link className="brand" to="/preview/dashboard" onClick={close}>
+        <Link className="brand" to={prefix + '/dashboard'} onClick={close}>
           <img src="/mark.svg" alt="" width="36" />PayFlow
         </Link>
         {close && <button aria-label="Close navigation" onClick={close}><X /></button>}
       </div>
       <nav aria-label="Workspace">
         <small>Overview</small>
-        {sections.map(({ path, label, icon: Icon }) =>
-          <NavLink to={'/preview/' + path} key={path} onClick={close}>
+        {sections.filter(item => !live || item.path === 'dashboard').map(({ path, label, icon: Icon }) =>
+          <NavLink to={prefix + '/' + path} key={path} onClick={close}>
             <Icon />{label}
           </NavLink>
         )}
         <small>Account</small>
-        <NavLink to="/preview/settings" onClick={close}><Settings />Settings</NavLink>
-        <Link to="/access" onClick={close}><KeyRound />Merchant access</Link>
+        <NavLink to={prefix + '/settings'} onClick={close}><Settings />Settings</NavLink>
+        {!live && <Link to="/access" onClick={close}><KeyRound />Merchant access</Link>}
       </nav>
       <div className="sidebar-note">
-        <strong><span className="dot" /> Preview workspace</strong>
-        <p>Sample data only. No real money moves here.</p>
+        <strong><span className="dot" /> {live ? 'Live workspace' : 'Preview workspace'}</strong>
+        <p>{live ? 'Read only.' : 'Sample data only.'} No real money moves here.</p>
       </div>
     </div>
   )
 }
 
-export default function Workspace() {
+export default function Workspace({ live = false }) {
+  const { logout } = useSession()
   const dialog = useRef(null)
   const main = useRef(null)
   const { pathname } = useLocation()
-  const path = pathname.split('/')[2]?.toLowerCase()
+  const path = pathname.split('/')[live ? 1 : 2]?.toLowerCase()
   const label = sections.find(item => item.path === path)?.label ?? 'Settings'
 
   useEffect(() => {
@@ -57,13 +60,13 @@ export default function Workspace() {
 
   return (
     <>
-      <title>{label + ' | PayFlow preview'}</title>
+      <title>{label + (live ? ' | PayFlow' : ' | PayFlow preview')}</title>
       <a href="#main" className="skip">Skip to content</a>
-      <aside><Sidebar /></aside>
+      <aside><Sidebar live={live} /></aside>
       <dialog ref={dialog} aria-label="Navigation" onClick={event => {
         if (event.target === dialog.current) dialog.current.close()
       }}>
-        <Sidebar close={() => dialog.current.close()} />
+        <Sidebar live={live} close={() => dialog.current.close()} />
       </dialog>
       <div className="workspace">
         <header>
@@ -72,10 +75,11 @@ export default function Workspace() {
           <strong className="sm:hidden">PayFlow</strong>
           <div className="crumb"><span>Workspace</span><ChevronRight size={15} />{label}</div>
           <span className="simulation"><FlaskConical size={15} />Simulation mode</span>
+          {live ? <button className="text-link" onClick={logout}>Log out</button> :
           <Link to="/access" aria-label="Merchant access" className="profile">
             <span className="avatar">PM</span>
             <span className="profile-name">Preview merchant</span>
-          </Link>
+          </Link>}
         </header>
         <main tabIndex="-1" id="main" ref={main}><Outlet /></main>
       </div>

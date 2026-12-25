@@ -2,21 +2,21 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import Workspace, { sections } from './layouts/Workspace'
 import { lazy, Suspense } from 'react'
 import { Feedback } from './components/Records'
-import { Access, Collection, Settings, NotFound } from './pages/Pages'
+import Access from './pages/Access'
+import { useSession } from './context/Session'
+import { Collection, Settings, SessionInfo, NotFound } from './pages/Pages'
 
+const Live = lazy(() => import('./pages/Live'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
 
-// Live routes remain closed until merchant authentication is implemented.
-function ProtectedRoute() {
-  return <Navigate to="/access" replace />
-}
-
 export default function App() {
+  const { active } = useSession()
+  const home = <Navigate to={active ? '/dashboard' : '/access'} replace />
   return (
     <Routes>
-      <Route path="/" element={<Navigate to="/preview/dashboard" replace />} />
-      <Route path="/access" element={<Access />} />
-      <Route path="/preview" element={<Workspace />}>
+      <Route path="/" element={home} />
+      <Route path="/access" element={active ? home : <Access />} />
+      <Route path="/preview" element={active ? home : <Workspace />}>
         <Route index element={<Navigate to="dashboard" replace />} />
         <Route path="dashboard" element={
           <Suspense fallback={<Feedback state="loading" />}><Dashboard /></Suspense>
@@ -26,10 +26,14 @@ export default function App() {
         )}
         <Route path="settings" element={<Settings />} />
       </Route>
-      {[...sections.map(item => item.path), 'settings'].map(path =>
-        <Route key={path} path={path + '/*'} element={<ProtectedRoute />} />
-      )}
-      <Route path="*" element={<NotFound />} />
+      <Route element={active ? <Workspace live /> : home}>
+        <Route path="/dashboard" element={<Suspense fallback={<Feedback state="loading" />}><Live /></Suspense>} />
+        <Route path="/settings" element={<SessionInfo />} />
+        {sections.slice(1).map(({ path, label }) =>
+          <Route key={path} path={path} element={<><h1>{label}</h1><p>This page is not connected yet.</p></>} />
+        )}
+      </Route>
+      <Route path="*" element={active ? home : <NotFound />} />
     </Routes>
   )
 }
