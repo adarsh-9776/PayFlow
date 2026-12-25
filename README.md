@@ -1,7 +1,7 @@
 # PayFlow
 
-PayFlow is a distributed payment processing portfolio project. Phase 1.13
-adds Actuator, Micrometer, Prometheus and Grafana monitoring. Redis enforces
+PayFlow is a distributed payment processing portfolio project. Phase 1.14
+packages the payment service with its complete Docker Compose stack. Redis enforces
 shared merchant rate limits. The service publishes simulated
 financial outcomes through a PostgreSQL outbox and Apache Kafka.
 The service supports synchronous transfers between simulated merchant wallets. It
@@ -12,6 +12,141 @@ The simulator never contacts a payment provider or moves real money.
 
 The root Maven POM manages common build settings. Each future service will
 have its own module and executable JAR. The publisher and consumer run in payment-service.
+
+## Run the complete stack in Docker
+
+Use Docker Desktop with Linux containers, BuildKit and a recent Docker Compose
+plugin. The root compose.yaml retains the host-Java workflow. Add
+compose.stack.yaml for a containerized service and internal monitoring.
+Use the same files and project name for every lifecycle command. Stop the
+host JVM first to release 8081. The two workflows share the default development
+volumes. Use the smoke script below for a separate disposable workload.
+
+### Architecture and networking
+
+| Service | Internal address | Default Windows loopback port |
+| --- | --- | --- |
+| Payment API and Actuator | payment-service:8081 | 8081 |
+| PostgreSQL | postgres:5432 | 15432 |
+| Kafka | kafka:29092 | 19092 via the separate LOCAL listener |
+| Redis | redis:6379 | 16379 |
+| Prometheus | prometheus:9090 | 9090 |
+| Grafana | grafana:3000 | 3000 |
+
+Compose supplies DNS on its project network. Each container has its own
+loopback interface. The service listens on 0.0.0.0 inside its container and
+publishes only on Windows 127.0.0.1. Java launched directly on Windows
+still binds to 127.0.0.1. Kafka advertises the INTERNAL listener to the
+service. The overlay replaces the Prometheus configuration mount with
+monitoring/prometheus.container.yml. Its authenticated scrape goes directly
+to payment-service. Grafana uses the provisioned internal Prometheus URL.
+No Windows Firewall changes or host gateway are required for this workflow.
+
+### Setup and lifecycle
+
+1. On first setup copy .env.example to .env without overwriting an existing
+   file. Set PAYFLOW_DB_USER and a strong random PAYFLOW_DB_PASSWORD. Keep
+   the original credentials for an initialized PostgreSQL volume. Set
+   PAYFLOW_REDIS_PASSWORD to a separate random hexadecimal string of at least
+   32 characters. Random hex avoids quoting and dollar interpolation problems.
+   Shell variables override .env values. Never publish rendered Compose output.
+2. Follow **Start monitoring** below to generate the two ignored secret files.
+   Skip its host Java launch. Compose mounts the scrape token as a Spring
+   configuration tree entry and as a Prometheus credentials file. The
+   Grafana password initializes a fresh Grafana volume. Set PAYFLOW_TOKEN_FILE
+   and PAYFLOW_GRAFANA_FILE to override the respective paths if needed.
+3. Run in PowerShell from the project root. The first build downloads Maven
+   and dependencies. No local JAR is needed.
+
+```powershell
+$stack = @('-f','compose.yaml','-f','compose.stack.yaml','--profile','monitoring')
+docker compose @stack config --quiet
+docker compose @stack up -d --build --wait --wait-timeout 240
+docker compose @stack ps
+curl.exe -i http://127.0.0.1:8081/actuator/health
+docker compose @stack logs --tail 50 payment-service
+```
+
+Port settings PAYFLOW_APP_PORT, PAYFLOW_DB_PORT, PAYFLOW_KAFKA_PORT,
+PAYFLOW_REDIS_PORT, PAYFLOW_PROMETHEUS_PORT and PAYFLOW_GRAFANA_PORT
+control host mappings. Internal ports remain fixed. Check the target in
+Prometheus and open the provisioned Grafana dashboard as described below.
+Use the existing merchant provisioning instructions with the same project.
+
+```powershell
+docker compose @stack restart payment-service
+docker compose @stack stop
+docker compose @stack up -d --wait --wait-timeout 240
+```
+
+Use up with --build after source changes. Restart reuses the existing
+container configuration. Use up after changing environment variables or
+mounts. To switch back, stop the stack, start the host dependencies with
+the base file, launch Java as described under **Run the service**, then
+recreate Prometheus with the base file to restore its host target.
+
+**Warning: Removing Docker volumes can permanently delete financial records.**
+Avoid `docker compose down -v`, volume removal and prune operations.
+PostgreSQL holds the ledger, Flyway history, outbox and consumer receipts.
+Kafka, Prometheus and Grafana have separate named volumes. Redis counters
+are volatile. Redis replaces its startup shell with the server process
+so SIGTERM reaches PID 1. Volume persistence does not replace backups.
+
+### Image design and interview questions
+
+- **Image versus container?** An image is a reusable filesystem and startup
+  specification. A container is a running or stopped instance with its own
+  writable layer. Persistent data belongs on volumes outside that layer.
+- **Why multiple stages?** The Temurin 21 JDK builds the executable JAR
+  using the Maven Wrapper. The final Alpine JRE receives only the application
+  JAR. The wrapper script is normalized for Windows checkouts. Tests run
+  separately with Docker access during Maven verification.
+- **How does caching work?** COPY puts the wrapper and POMs before frequently
+  edited sources. BuildKit caches Maven downloads between runs. The build
+  context allows only required production inputs. Update .dockerignore when
+  introducing new resource types. Never put secrets in source or build args.
+- **Why a numeric USER and exec-form ENTRYPOINT?** UID/GID 10001 runs
+  the root-owned application JAR. Java receives SIGTERM directly. Spring
+  has a 15-second timeout per shutdown phase within Compose's 60-second
+  stop budget. A forced kill can still interrupt work. Pending outbox rows
+  survive in PostgreSQL for later delivery.
+- **What does healthy mean?** Compose waits for PostgreSQL, Redis and Kafka
+  before launching Java. JDBC connection establishment is limited to five
+  seconds and pool acquisition to ten seconds. The image checks public
+  health every ten seconds with a startup grace period. Health alone does
+  not guarantee Redis or Kafka delivery. Dependencies can fail after startup.
+  The restart policy retries nonzero exits up to three times. An unhealthy
+  running process alone does not trigger restart.
+
+This is a local single-instance stack with plaintext internal traffic and
+trusted network peers. Docker administrators can inspect environment-based
+database and Redis credentials. Use restricted network access, managed
+secrets, TLS, production ACLs, backups, resource limits, image scanning
+and regular base-image updates before production. Version tags can move.
+Pinning a digest fixes the exact image content and requires an explicit
+update when patches are released. Inspecting an image for known credentials
+does not establish vulnerability status or verify a publisher signature.
+
+### Isolated full-stack smoke test
+
+Run `python scripts/stack_smoke.py` with Python 3.11+ from the repository
+root. Only the standard library is used. Keep ports 28081, 25432, 29092,
+26379, 29090 and 23000 free. The script ignores local PayFlow overrides,
+uses .env.example with random credentials and a fresh project name, builds
+the image and starts six containers. It provisions only synthetic merchants.
+It checks SQL ledger entries, API isolation, retries, rate limiting, Redis
+recovery, monitoring, Kafka redelivery and pending event recovery across
+application and PostgreSQL recreation. It deliberately stops isolated
+dependencies. A finally block stops the project and temporary secret files
+are removed. Each run retains its own volumes, stopped containers and image,
+which consume disk space. Stopped containers retain runtime environment
+metadata visible to Docker administrators. Keep the printed project name
+for inspection. The script exits with a nonzero status on failure. If the
+script is interrupted, inspect the printed project and stop its containers
+without removing volumes.
+
+The smoke test complements `.\mvnw.cmd clean verify`. Maven runs the
+existing isolated test suite independently from this Compose project.
 
 ## Merchant authentication
 

@@ -4,7 +4,7 @@ services:
     image: prom/prometheus:v3.5.1
     profiles: [monitoring]
     ports:
-      - "127.0.0.1:9090:9090"
+      - "127.0.0.1:${PAYFLOW_PROMETHEUS_PORT:-9090}:9090"
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -25,7 +25,7 @@ services:
     image: grafana/grafana:12.3.1
     profiles: [monitoring]
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${PAYFLOW_GRAFANA_PORT:-3000}:3000"
     secrets: [grafana_password]
     environment:
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_password
@@ -58,7 +58,12 @@ services:
           ''|*[!0-9a-fA-F]*) echo "Set a hexadecimal Redis password" >&2; exit 1 ;;
         esac
         test "$${#REDISCLI_AUTH}" -ge 32
-        printf 'requirepass %s\nsave ""\nappendonly no\n' "$$REDISCLI_AUTH" | redis-server -
+        # Replace the shell so Redis receives the container's SIGTERM directly.
+        exec redis-server - <<EOF
+        requirepass $$REDISCLI_AUTH
+        save ""
+        appendonly no
+        EOF
     tmpfs:
       - /data
     healthcheck:

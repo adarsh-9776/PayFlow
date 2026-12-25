@@ -1,0 +1,47 @@
+services:
+  payment-service:
+    build:
+      context: .
+    restart: "on-failure:3"
+    stop_grace_period: 60s
+    ports:
+      - "127.0.0.1:${PAYFLOW_APP_PORT:-8081}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    secrets:
+      - source: scrape_token
+        target: payflow.monitoring.token
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_SHUTDOWN: graceful
+      SPRING_LIFECYCLE_TIMEOUTPERSHUTDOWNPHASE: 15s
+      SPRING_CONFIG_IMPORT: "configtree:/run/secrets/"
+      SPRING_DATASOURCE_URL: "jdbc:postgresql://postgres:5432/payment_service?connectTimeout=5"
+      SPRING_DATASOURCE_HIKARI_CONNECTIONTIMEOUT: 10000
+      PAYFLOW_DB_USER: ${PAYFLOW_DB_USER:?Set PAYFLOW_DB_USER}
+      PAYFLOW_DB_PASSWORD: ${PAYFLOW_DB_PASSWORD:?Set PAYFLOW_DB_PASSWORD}
+      PAYFLOW_KAFKA_BOOTSTRAP: kafka:29092
+      PAYFLOW_REDIS_HOST: redis
+      PAYFLOW_REDIS_PORT: "6379"
+      PAYFLOW_REDIS_PASSWORD: ${PAYFLOW_REDIS_PASSWORD:?Set PAYFLOW_REDIS_PASSWORD}
+      PAYFLOW_REDIS_CONNECT_TIMEOUT: ${PAYFLOW_REDIS_CONNECT_TIMEOUT:-1s}
+      PAYFLOW_REDIS_TIMEOUT: ${PAYFLOW_REDIS_TIMEOUT:-1s}
+      PAYFLOW_RATE_LIMIT: ${PAYFLOW_RATE_LIMIT:-100}
+      PAYFLOW_RATE_WINDOW_SECONDS: ${PAYFLOW_RATE_WINDOW_SECONDS:-60}
+      PAYFLOW_EVENTS_ENABLED: ${PAYFLOW_EVENTS_ENABLED:-true}
+      PAYFLOW_EVENTS_TOPIC: ${PAYFLOW_EVENTS_TOPIC:-payflow.financial.v1}
+      PAYFLOW_EVENTS_GROUP: ${PAYFLOW_EVENTS_GROUP:-payflow-receipts-v1}
+      PAYFLOW_EVENTS_PARTITIONS: ${PAYFLOW_EVENTS_PARTITIONS:-3}
+      PAYFLOW_OUTBOX_BATCH: ${PAYFLOW_OUTBOX_BATCH:-10}
+      PAYFLOW_OUTBOX_POLL_MS: ${PAYFLOW_OUTBOX_POLL_MS:-2000}
+      PAYFLOW_OUTBOX_RETRY_MS: ${PAYFLOW_OUTBOX_RETRY_MS:-1000}
+      PAYFLOW_OUTBOX_MAX_RETRY_MS: ${PAYFLOW_OUTBOX_MAX_RETRY_MS:-60000}
+
+  prometheus:
+    volumes:
+      - ./monitoring/prometheus.container.yml:/etc/prometheus/prometheus.yml:ro

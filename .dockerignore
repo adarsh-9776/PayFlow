@@ -1,0 +1,10 @@
+# Allow only Maven inputs and production sources.
+**
+!pom.xml
+!mvnw
+!.mvn/wrapper/maven-wrapper.properties
+!payment-service/pom.xml
+!payment-service/src/main/java/**/*.java
+!payment-service/src/main/resources/application.properties
+!payment-service/src/main/resources/merchant-rate-limit.lua
+!payment-service/src/main/resources/db/migration/*.sql
