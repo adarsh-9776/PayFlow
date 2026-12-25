@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.vite/
+.env*
+*.local
+*.log
+screenshots/
+playwright-report/
+test-results/

@@ -1,6 +1,6 @@
 # PayFlow
 
-PayFlow is a Java backend portfolio project for **simulated payments only**.
+PayFlow is a Java backend portfolio project with a React preview for **simulated payments only**.
 It never contacts a payment provider or moves real money. The problem it addresses
 is keeping balances, transaction history and events consistent when a request is
 retried, two operations compete for the same balance, or Kafka is unavailable.
@@ -31,12 +31,17 @@ Omit status for all payments. Both lists require X-API-Key, accept sizes 1–100
 share the Redis quota and return items, page, size and totalElements. V8 adds the
 merchant payment history index. Rebuild old application images to use these routes.
 
-For a loopback-only demo, plan a same-origin proxy and manually entered key held
+**React preview (Phase 2.2).** From [frontend](frontend/README.md), run
+`npm ci` and `npm run dev`, then open http://127.0.0.1:5173/.
+The preview uses sample data and needs no running backend. The development
+proxy is ready for future integration. Docker and Kubernetes remain backend workflows.
+
+For future loopback-only access, use a manually entered key held
 only in memory until logout or reload. JavaScript can read it. Public use requires
 a separate approved session design. Preserve monetary JSON tokens without converting
 them to JavaScript Number. Confirm the manually entered destination UUID before
 sending funds. It does not verify identity. See [browser decisions](docs/API.md#browser-integration-decisions).
-No frontend, login, public wallet directory or new CORS policy is included.
+No login, public wallet directory or new CORS policy is included.
 
 ## Run the complete stack in Docker
 
