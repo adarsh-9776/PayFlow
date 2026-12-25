@@ -1361,3 +1361,64 @@ kubectl @k get deployments,pvc
 
 Reapply the staged manifests to resume. Never delete the namespace, PVCs, cluster or storage
 as a shutdown shortcut. Doing so can permanently destroy financial records.
+
+## GitHub Actions CI (Phase 1.16)
+
+[PayFlow CI](.github/workflows/ci.yml) runs on pushes to `main`, pull requests targeting
+`main`, and manual dispatch. Each run uses a fresh GitHub-hosted Ubuntu 24.04 runner.
+A newer run cancels redundant work for the same event and ref. The single job limits the
+workflow to 35 minutes, with 18 minutes for Maven and 12 for the image build.
+
+### Quality gates
+
+1. Check out the revision without saving Git credentials. Set up Temurin 21 and cache
+   Maven dependencies using the POMs and wrapper configuration as cache inputs.
+2. Check the Docker daemon and Compose plugin. Make the wrapper executable and run
+   `./mvnw -B -ntp clean verify`. Testcontainers starts isolated PostgreSQL, Redis and Kafka.
+   No development services, kubeconfig or real credentials are required.
+3. [The report script](scripts/ci_report.py) reads Surefire XML and writes suite names and
+   numeric counts to `payment-service/target/ci-summary.json`. It rejects fewer than 169 tests,
+   failures, errors or skips. Each concrete `*Tests.java` file under `src/test/java` must
+   have a matching Surefire suite. The script compares declared counts with individual cases
+   and flags missing, empty, malformed or inconsistent reports. Update this naming convention
+   and the minimum when deliberately restructuring tests.
+   The count alone cannot prove that individual assertions are unchanged. Maven failure
+   remains a job failure. The summary upload runs even after test failure and is retained
+   for seven days. An early build failure can leave a summary listing missing suites. Cancellation or runner
+   loss can prevent upload. Raw reports, JVM properties, logs and environment files stay out
+   of the artifact.
+4. Validate both Compose models with `.env.example`. Check the Kubernetes YAML against
+   Kubernetes 1.36.0 schemas with checksum-verified kubeconform. Parse dashboard JSON and
+   use the pinned Prometheus image to check all three scrape configurations, rules and rule
+   tests. These static checks do not deploy resources, authenticate live targets or render panels.
+5. After successful checks, Buildx builds the multi-stage Dockerfile from the workspace.
+   The Docker allowlist excludes local JARs and credentials. BuildKit reuses layers through
+   the GitHub Actions cache. The build stage packages production sources after the full
+   Maven gate. The job loads the image locally and checks Java 21, UID/GID 10001, the Java
+   entrypoint and the health-check command. No registry login or push occurs.
+
+### Verification after publication
+
+After an approved publication to GitHub, enable Actions and confirm repository policies
+allow the pinned actions. On the default branch, open **Actions → PayFlow CI → Run workflow**.
+Inspect the Maven count, configuration checks and image verification, then download
+`payflow-test-summary`. Check a pull request to main separately. Before requiring the
+`verify` check in branch protection, confirm it runs on the intended events. A local build
+cannot verify hosted runner availability, cache access, artifact retention or trigger behavior.
+
+### Security and interview questions
+
+- **Why pin actions?** Full commit identifiers keep upstream tag changes from silently
+  changing the job. Review updates periodically. The token has read-only contents access.
+  The workflow uses `pull_request`, requires no repository secrets and runs on disposable
+  runners. Treat pull request code as untrusted. Keep credentials out of caches and reports.
+  If publishing is added later, isolate it in a trusted, protected environment with scoped
+  GitHub Secrets and approval controls.
+- **What does caching change?** Cache hits reduce downloads and rebuilds. Verification still
+  runs on every revision. A cold run depends on Maven repositories, GitHub releases,
+  Kubernetes schemas and container registries.
+- **Where does CI end?** Continuous integration builds and tests changes. Continuous delivery
+  prepares a release for an approved deployment. Continuous deployment automatically deploys
+  passing changes. This workflow stops at CI. Its local image disappears with the runner.
+  It performs no release, deployment, vulnerability scan or image signing. Compose and
+  Kubernetes smoke tests remain separate local procedures.
