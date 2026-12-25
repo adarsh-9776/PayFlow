@@ -1,0 +1,112 @@
+# PayFlow backend architecture
+
+PayFlow simulates merchant payments. The central problem is keeping money, history and
+events consistent across retries, concurrent requests and infrastructure outages. It
+does not charge cards, hold deposits or settle real funds.
+
+## Runtime boundaries
+
+There is one deployable Java application, `payment-service`. Multiple replicas can share
+the same data stores and Kafka group. The HTTP service, publisher, consumer and monitoring
+tasks run in each JVM. Docker Compose and local Kubernetes are alternate ways to run it.
+
+```text
+Merchant client
+  -> Spring Security -> PostgreSQL key lookup
+                     -> Redis merchant quota
+  -> Controller -> Service -> JPA repositories -> PostgreSQL
+                                              (business records, history, outbox)
+  Scheduled publisher <- pending outbox rows
+                      -> Kafka -> listener -> PostgreSQL receipt
+  Grafana -> Prometheus -> authenticated Actuator endpoint
+```
+
+Controllers bind the [14 HTTP operations](API.md) to DTOs. Services receive dependencies
+through constructors and own the transaction boundaries. Entities guard balance and
+payment state changes. Repositories handle lookup, pagination and locks. Controller advice
+maps expected failures to status and message. Security filters handle authentication and
+admission before the controller. Clients must also tolerate non-JSON infrastructure errors.
+
+## Trust and admission
+
+The stateless API key filter passes a single merchant key to the authentication manager.
+PostgreSQL stores SHA-256 digests of randomly generated 256-bit keys. The principal holds
+the merchant UUID, with no credential. Ownership checks constrain resource access.
+Transfers allow an explicit receiver but never grant access to its private balance.
+Idempotency keys are stored as text. Keep them independent of secrets. Credential-pattern
+checks are not a general data-loss prevention system.
+
+After authorization, one Lua execution checks and updates a merchant counter with an
+expiry shared by all replicas. The first admitted request starts the fixed window.
+A burst can cross a window boundary. A Redis restart can reset quotas and a timeout
+may consume quota even when the API returns 503. Invalid keys never reach the limiter,
+so authentication traffic needs separate protection. Redis holds no financial state.
+
+## Financial operations
+
+Flyway owns schema changes. Hibernate validates mappings. PostgreSQL is authoritative.
+UUIDs identify records, Instant represents UTC time and BigDecimal matches NUMERIC(19,4).
+Numeric equality ignores insignificant trailing zeros. Excess precision is rejected.
+A request may retry after the server commits but before its response reaches the client.
+
+| Operation | Serialization and retry boundary | Committed result |
+|---|---|---|
+| Wallet creation | Unique merchant and currency | One zero-balance wallet, duplicate returns 409 |
+| Manual credit or debit | Lock owned wallet, compare wallet key, type, currency and amount | Balance and one history entry |
+| Payment creation | Merchant and key, insert on conflict then read and compare | PENDING payment without reservation |
+| Processing | Lock owned payment then its currency wallet | SUCCESS with a single linked debit, or FAILED with no debit |
+| Refund | Lock payment, check payment-scoped key and total, then lock original wallet | Refund and linked credit, payment stays SUCCESS |
+| Transfer | Check sender ownership, lock both wallets in PostgreSQL UUID order, refresh and recheck | Equal debit and credit, one transfer and two history entries |
+
+The processor strategy selects the configured local approval or decline. Missing funds or
+wallet cause rollback to PENDING. PROCESSING is inside the transaction. Terminal payments
+cannot be processed again. The refund summary is derived from linked records. Historical
+payments without a debit have no refundable balance. Transfers never lock a payment.
+Consistent order reduces deadlocks within these paths. It cannot control arbitrary SQL.
+Offset pagination and separate reads can observe different snapshots during concurrent writes.
+
+### What does PostgreSQL enforce?
+
+- V1 and V2 define payment invariants and merchant key hashes. There is no merchant master
+  table with a foreign key from every financial record.
+- V3 creates wallets and ordered history. V4 validates linked payment debits.
+- V5 checks refund eligibility and cumulative amounts under READ COMMITTED using the
+  payment row lock. It validates credits against the original debit.
+- V6 checks transfer participants, currency and history directions. Unique references
+  prevent duplicate legs. The service transaction supplies both legs and balance updates.
+  History is immutable through application operations. Privileged SQL is outside that guarantee.
+- V7 uniquely identifies a financial outcome by aggregate type and ID and a consumer
+  receipt by consumer group and event ID. It creates no historical events.
+
+## Why an outbox?
+
+FinancialEvents requires an existing transaction. A terminal payment, refund or transfer
+writes its event in the same commit. A failed insert rolls back financial changes.
+Manual funding and payment creation do not generate these events. The versioned envelope
+contains selected references, amount and currency, excluding reasons, keys and balances.
+
+A separate scheduled batch uses one transaction per eligible row with FOR UPDATE SKIP LOCKED.
+It holds that outbox lock while awaiting Kafka acknowledgement, consuming a database connection
+but holding no financial locks. Failure schedules bounded exponential backoff and ends the
+batch. A crash after acknowledgement but before publication status commits can cause a
+duplicate. Stable event IDs and transactional receipt inserts make redelivery safe.
+The consumer never moves funds. It validates the envelope and commits its receipt before
+offset acknowledgement. Invalid events get bounded retries and a sanitized dead-letter
+notice. A notice alone cannot reconstruct the original payload.
+
+Delivery is at least once. Partition keys do not impose global ordering or prevent
+reordering during retries. A real provider call would need a different workflow with
+durable attempts, external idempotency and reconciliation outside financial row locks.
+
+## Operations and evidence
+
+Public health hides details. A separate security chain requires a monitoring Bearer token
+for Prometheus. Financial counters run after commit and may miss a crash between commit and
+measurement. Dependency checks run periodically. A stale backlog sample is unavailable,
+not evidence of an empty queue. Kafka connectivity alone does not prove event delivery.
+
+Maven runs unit and isolated integration tests. The Docker smoke test checks complete
+flows and recovery. The Kubernetes smoke test targets pods separately. Local replicas
+exercise shared state on one node, without database high availability. CI builds a local
+image after verification. See the [runbook](../README.md) for startup, provisioning,
+shutdown, monitoring, CI and limitations.

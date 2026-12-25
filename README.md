@@ -1,17 +1,32 @@
 # PayFlow
 
-PayFlow is a distributed payment processing portfolio project. Phase 1.14
-packages the payment service with its complete Docker Compose stack. Redis enforces
-shared merchant rate limits. The service publishes simulated
-financial outcomes through a PostgreSQL outbox and Apache Kafka.
-The service supports synchronous transfers between simulated merchant wallets. It
-also supports full and partial refunds of wallet-funded payments. An approved
-payment debits the authenticated merchant's wallet in the payment currency.
-Creating a payment neither reserves nor deducts funds.
-The simulator never contacts a payment provider or moves real money.
+PayFlow is a Java backend portfolio project for **simulated payments only**.
+It never contacts a payment provider or moves real money. The problem it addresses
+is keeping balances, transaction history and events consistent when a request is
+retried, two operations compete for the same balance, or Kafka is unavailable.
 
-The root Maven POM manages common build settings. Each future service will
-have its own module and executable JAR. The publisher and consumer run in payment-service.
+One Spring Boot application, `payment-service`, contains the API, outbox publisher
+and event consumer. Merchants can fund and debit simulated wallets, transfer funds,
+process payments and issue full or partial refunds. Creating a payment reserves
+nothing. Approval debits the merchant's wallet in the payment currency.
+
+- [API reference](docs/API.md) covers all 14 business routes, request and response
+  examples, error handling and browser integration decisions.
+- [Architecture](docs/ARCHITECTURE.md) explains the transaction boundaries, database
+  guarantees, lock order, delivery semantics and operational trade-offs.
+- [Local setup](#run-the-complete-stack-in-docker) and [merchant provisioning](#merchant-authentication)
+  describe how to start and authenticate. See [build and test](#build-and-test) for verification.
+
+The backend uses Java 21, Spring Boot 4.2.0, Spring MVC, Spring Security, Jakarta
+Validation, Spring Data JPA, Hibernate, PostgreSQL, Flyway, Redis with Lettuce and
+Apache Kafka with Spring Kafka. Actuator and Micrometer supply metrics to Prometheus
+and Grafana. The Maven Wrapper builds the project. JUnit, Mockito and Testcontainers
+support testing. Docker Compose and local Kubernetes provide alternate deployment
+workflows. GitHub Actions defines CI. Hosted execution is pending.
+
+**Browser readiness:** The API supports an ID-driven demo. There is no browser login,
+wallet list or payment list. Keep merchant keys on a trusted server. Agree on identity
+mapping and same-origin routing before connecting a browser. No frontend is included.
 
 ## Run the complete stack in Docker
 
