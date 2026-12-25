@@ -1,0 +1,54 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+spec:
+  type: ClusterIP
+  selector: {app: redis}
+  ports:
+    - {name: tcp, port: 6379, targetPort: 6379}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: redis}
+  template:
+    metadata:
+      labels: {app: redis}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      containers:
+        - name: redis
+          image: redis:8.2.3-alpine
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: {cpu: 100m, memory: 32Mi}
+            limits: {cpu: "1", memory: 96Mi}
+          env:
+            - name: REDISCLI_AUTH
+              valueFrom:
+                secretKeyRef: {name: payflow-local, key: redis}
+          command: ["sh", "-ec"]
+          args:
+            - |
+              case "$REDISCLI_AUTH" in
+                ''|*[!0-9a-fA-F]*) exit 1 ;;
+              esac
+              test "${#REDISCLI_AUTH}" -ge 32
+              exec redis-server - <<EOF
+              requirepass $REDISCLI_AUTH
+              save ""
+              appendonly no
+              EOF
+          securityContext:
+            runAsUser: 999
+            allowPrivilegeEscalation: false
+          readinessProbe:
+            exec:
+              command: ["sh", "-ec", "redis-cli ping | grep -qx PONG"]
