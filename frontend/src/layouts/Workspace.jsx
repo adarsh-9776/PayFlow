@@ -28,7 +28,7 @@ function Sidebar({ close, live }) {
       </div>
       <nav aria-label="Workspace">
         <small>Overview</small>
-        {sections.filter(item => !live || ['dashboard', 'wallets', 'payments'].includes(item.path)).map(({ path, label, icon: Icon }) =>
+        {sections.map(({ path, label, icon: Icon }) =>
           <NavLink to={prefix + '/' + path} key={path} onClick={close}>
             <Icon />{label}
           </NavLink>

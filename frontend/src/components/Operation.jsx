@@ -1,14 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
+import { startTransition, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../context/Session'
 import { findWallet, submitOnce, uncertain } from '../utils/operation'
 
 export const labels = {
+  refund: 'Confirm refund', transfer: 'Confirm transfer',
   wallet: 'Create wallet', credit: 'Add simulated funds', debit: 'Withdraw simulated funds',
   payment: 'Create payment', process: 'Process payment',
 }
 
 const conflicts = {
+  refund: 'Check eligibility, remaining amount, wallet capacity and operation key.',
+  transfer: 'Check for common ownership, different currencies, insufficient funds, recipient overflow or a key conflict.',
   wallet: 'A wallet already exists for this currency.',
   credit: 'Balance limit or key conflict. Check the wallet.',
   debit: 'Insufficient funds or key conflict. Check the wallet.',
@@ -24,8 +27,11 @@ export default function Operation({ intent, close }) {
   const [busy, setBusy] = useState(false)
   const [unknown, setUnknown] = useState(false)
   const [error, setError] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
   const [blocked, setBlocked] = useState(false)
   const { kind, resource, currency, amount, id, token } = intent
+  const targetLabel = kind === 'transfer' ? 'Sender wallet'
+    : kind === 'process' || kind === 'refund' ? 'Payment' : 'Wallet'
 
   useEffect(() => {
     const modal = dialog.current
@@ -45,18 +51,27 @@ export default function Operation({ intent, close }) {
   }, [busy, unknown])
 
   function finish(path, message) {
-    invalidate()
-    close({ path, message })
-    navigate(path)
+    setBlocked(true)
+    startTransition(() => {
+      invalidate()
+      close({ path, message })
+      navigate(path)
+    })
   }
 
   async function submit() {
-    if (lock.current || wait || blocked) return
+    if (lock.current || wait || blocked || (kind === 'transfer' && !confirmed)) return
     setBusy(true)
     setError('')
     try {
       const result = await submitOnce(lock, intent, send)
       if (!result) return
+      if (kind === 'refund' || kind === 'transfer') {
+        const name = kind === 'refund' ? 'Refund' : 'Transfer'
+        finish('/' + resource + '/' + id + '/' + result.id,
+          name + (result.created ? ' completed.' : ' retrieved. No duplicate created.'))
+        return
+      }
       const destination = id || result.id
       let message = 'Wallet created.'
       if (kind === 'credit') message = 'Simulated credit confirmed.'
@@ -100,7 +115,19 @@ export default function Operation({ intent, close }) {
     onCancel={event => { event.preventDefault(); if (!busy && !unknown && !blocked) close() }}>
     <h2 id="confirm-heading" tabIndex={-1}>{labels[kind]}</h2>
     <strong className="block my-4 text-xl">{currency} {amount}</strong>
-    {id && <p className="break-all mb-3">{kind === 'process' ? 'Payment' : 'Wallet'} · {id}</p>}
+    {id && <p className="mb-3">{targetLabel}
+      <span className="block font-mono text-xs">{id}</span></p>}
+    {kind === 'transfer' && <>
+      <p className="my-3">Destination wallet
+        <span className="block font-mono text-xs">{intent.body.receiverWalletId}</span></p>
+      <p>Confirming a UUID does not verify recipient identity.</p>
+      <label className="flex gap-2 my-4 items-center">
+        <input type="checkbox" disabled={busy || unknown} checked={confirmed}
+          onChange={event => setConfirmed(event.target.checked)} />
+        I checked the full destination wallet UUID
+      </label>
+    </>}
+    {kind === 'refund' && <p className="break-words mb-3">Credit the original wallet. {intent.body.reason}</p>}
     <p>Simulation only. No real money moves.</p>
     {kind === 'payment' && <p>This creates a pending payment without deducting funds.</p>}
     {kind === 'process' && <p>Approval debits the matching wallet. The server determines the outcome.</p>}
@@ -110,7 +137,7 @@ export default function Operation({ intent, close }) {
         : ' Check the latest record before trying again.'}</p>}
     {busy && <p className="mt-2">The server may already have committed this operation. Logging out or reloading loses recovery details and cannot undo it.</p>}
     <div className="actions mt-5 flex-wrap">
-      {!blocked && (!unknown || token) && <button className="button" disabled={busy || wait > 0} onClick={submit}>
+      {!blocked && (!unknown || token) && <button className="button" disabled={busy || wait > 0 || (kind === 'transfer' && !confirmed)} onClick={submit}>
         {busy ? 'Submitting…' : wait ? 'Retry in ' + wait + 's' : unknown ? 'Retry same operation' : 'Confirm'}
       </button>}
       {unknown || blocked

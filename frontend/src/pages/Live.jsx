@@ -90,6 +90,9 @@ export default function Live() {
     <div className="actions mb-5 flex-wrap">
       <Link className="button" to="/payments">New payment</Link>
       <Link className="secondary" to="/wallets">Manage wallets</Link>
+      <Link className="secondary" to="/refunds">Refunds</Link>
+      <Link className="secondary" to="/transfers">Transfers</Link>
+      <Link className="secondary" to="/transactions">Transactions</Link>
     </div>
     {busy && <Feedback state="loading" />}
     {error && <Feedback state="error">{error}</Feedback>}

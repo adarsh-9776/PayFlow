@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import Workspace, { sections } from './layouts/Workspace'
 import { lazy, Suspense } from 'react'
 import { Feedback } from './components/Records'
+import Activity from './pages/Activity'
 import Management from './pages/Management'
 import Access from './pages/Access'
 import { useSession } from './context/Session'
@@ -33,8 +34,9 @@ export default function App() {
         {['payments', 'wallets'].map(resource =>
           <Route key={resource} path={resource + '/:id?'} element={<Management key={resource} resource={resource} />} />
         )}
-        {sections.slice(3).map(({ path, label }) =>
-          <Route key={path} path={path} element={<><h1>{label}</h1><p>This page is not connected yet.</p></>} />
+        {sections.slice(3).map(({ path }) =>
+          <Route key={path} path={path + (path === 'transactions' ? '/:id?' : '/:id?/:entryId?')}
+            element={<Activity key={path} resource={path} />} />
         )}
         {active && <Route path="*" element={home} />}
       </Route>

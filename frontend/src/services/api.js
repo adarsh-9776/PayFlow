@@ -1,5 +1,6 @@
 import axios from 'axios'
-import { parseFinancial, serializeFinancial } from '../utils/money.js'
+import { parseFinancial, serializeFinancial, units } from '../utils/money.js'
+import { source } from '../utils/operation.js'
 
 const api = axios.create({
   baseURL: '/api/v1/',
@@ -27,30 +28,50 @@ const messages = {
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-function validRow(row, resource) {
-  if (!uuid.test(row?.id) || typeof row.currency !== 'string' || !/^[A-Z]{3}$/.test(row.currency)) return false
-  if (![row.createdAt, row.updatedAt].every(time => typeof time === 'string' && Number.isFinite(Date.parse(time)))) return false
+const parents = { refunds: 'payments', transfers: 'wallets', transactions: 'wallets' }
+
+function validRow(row, resource, parentId) {
+  if (!uuid.test(row?.id) || typeof row.createdAt !== 'string' || !Number.isFinite(Date.parse(row.createdAt))) return false
+  if (resource === 'transactions') {
+    return row.walletId === parentId && source(row) !== null &&
+      typeof row.amount === 'string' && typeof row.resultingBalance === 'string' &&
+      [row.paymentId, row.refundId, row.transferId].every(value => value == null || uuid.test(value))
+  }
+  if (typeof row.currency !== 'string' || !/^[A-Z]{3}$/.test(row.currency)) return false
+  if (resource !== 'wallets' && typeof row.amount !== 'string') return false
+  if (resource === 'refunds') return row.paymentId === parentId && (row.reason == null || typeof row.reason === 'string')
+  if (resource === 'transfers') {
+    return uuid.test(row.senderWalletId) && uuid.test(row.receiverWalletId) &&
+      [row.senderWalletId, row.receiverWalletId].includes(parentId)
+  }
+  if (!Number.isFinite(Date.parse(row.updatedAt))) return false
   if (resource === 'wallets') return typeof row.balance === 'string'
-  return typeof row.amount === 'string' && typeof row.refundedAmount === 'string' &&
+  return typeof row.remainingRefundableAmount === 'string' && typeof row.refundedAmount === 'string' &&
     ['SUCCESS', 'FAILED', 'PENDING', 'PROCESSING'].includes(row.status) &&
     ['NOT_REFUNDED', 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED'].includes(row.refundStatus)
 }
 
-export async function request(key, signal, { resource, id, action, body, token, page = 0, status }) {
-  const path = [resource, id, action].filter(Boolean).join('/')
-  if (!['payments', 'wallets'].includes(resource) || (id && !uuid.test(id)) ||
-      (action && (!id || !['credit', 'debit', 'process'].includes(action)))) {
+export async function request(key, signal, options) {
+  const { resource, id, entryId, action, body, token, page = 0, status } = options
+  const nested = Object.hasOwn(parents, resource)
+  const write = Boolean(action || body)
+  if ((!nested && !['payments', 'wallets'].includes(resource)) ||
+      ((id || nested) && !uuid.test(id)) ||
+      (entryId && (!nested || !uuid.test(entryId) || resource === 'transactions')) ||
+      (action && (nested || !id || !['credit', 'debit', 'process'].includes(action))) ||
+      (write && (entryId || resource === 'transactions'))) {
     throw new Error('Invalid resource.')
   }
-  const write = Boolean(action || body)
+  const path = nested ? [parents[resource], id, resource, entryId] : [resource, id, action]
+  const detailId = nested ? entryId : id
   const headers = { 'X-API-Key': key }
   if (body) headers['Content-Type'] = 'application/json'
   if (token) headers['Idempotency-Key'] = token
   let response
   try {
     response = await api.request({
-      url: path, method: write ? 'POST' : 'GET', data: body, headers, signal,
-      params: write || id ? undefined : { page, size: 20, status: status || undefined },
+      url: path.filter(Boolean).join('/'), method: write ? 'POST' : 'GET', data: body, headers, signal,
+      params: write || detailId ? undefined : { page, size: 20, status: status || undefined },
     })
   } catch (error) {
     const status = error.response?.status
@@ -64,14 +85,18 @@ export async function request(key, signal, { resource, id, action, body, token, 
     if (action === 'credit' || action === 'debit') {
       if (response.status === 200 && result.walletId === id && result.type === action.toUpperCase() &&
           typeof result.resultingBalance === 'string') return result
-    } else if (write || id) {
+    } else if (write || detailId) {
+      if (write && nested) {
+        if (result.currency !== options.currency || units(result.amount) !== units(body.amount)) throw new Error()
+        if (resource === 'transfers' && (result.senderWalletId !== id || result.receiverWalletId !== body.receiverWalletId)) throw new Error()
+      }
       const validStatus = action !== 'process' || ['SUCCESS', 'FAILED'].includes(result.status)
-      if (validStatus && [200, 201].includes(response.status) && validRow(result, resource) && (!id || result.id === id)) {
+      if (validStatus && [200, 201].includes(response.status) && validRow(result, resource, id) && (!detailId || result.id === detailId)) {
         return { ...result, created: response.status === 201 }
       }
     } else if (response.status === 200 && Array.isArray(result.items) && result.page === page && result.size === 20 &&
         Number.isSafeInteger(result.totalElements) && result.totalElements >= result.items.length &&
-        result.items.every(row => validRow(row, resource))) {
+        result.items.every(row => validRow(row, resource, id))) {
       return result
     }
   } catch {

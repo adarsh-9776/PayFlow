@@ -33,9 +33,45 @@ regressions, `npm run lint` for ESLint and `npm run build` to generate `dist/`.
   Never put credentials in that address or in frontend environment variables.
 - Enter the 64-character lowercase hexadecimal key. A successful wallet listing
   opens `/dashboard`, even for an empty account. The client then requests payments.
-  `/settings` explains session behaviour. Refund creation, transfers and full
-  wallet history are unavailable.
+  `/settings` explains session behaviour. Live operations use simulated money only.
   Log out to switch merchants or return to the sample workspace.
+
+## Live API inventory
+
+All calls use the same-origin `/api/v1` prefix and the authenticated merchant.
+The following 16 operations use the [existing contracts](../docs/API.md).
+
+| Workspace | Methods and relative paths |
+| --- | --- |
+| Wallets | GET and POST `/wallets`, GET `/wallets/{id}` |
+| Simulated funding | POST `/wallets/{id}/credit`, POST `/wallets/{id}/debit` |
+| Payments | GET and POST `/payments`, GET `/payments/{id}`, POST `/payments/{id}/process` |
+| Refunds | GET and POST `/payments/{paymentId}/refunds`, GET `/payments/{paymentId}/refunds/{refundId}` |
+| Transfers | GET and POST `/wallets/{walletId}/transfers`, GET `/wallets/{walletId}/transfers/{transferId}` |
+| Transactions | GET `/wallets/{walletId}/transactions` |
+
+In Refunds, choose a successful payment. Only wallet-funded payments with a
+positive remainder qualify. Enter a partial amount or use the full remaining
+amount. The server checks the current remainder again at submission. If another
+refund changes eligibility, use **Check records** after a conflict and review
+the refreshed amount before starting a new operation. An optional reason is
+limited to 255 UTF-16 code units after stripping outer whitespace as Java does.
+Blank reasons are omitted. NUL and runs of 64 hexadecimal characters are rejected.
+Never include secrets. The original wallet receives the credit and the payment
+stays successful. Its refund status changes separately. History belongs to that
+payment only. Open an entry to see its reason, reference and UTC timestamp.
+
+In Transfers, choose an owned wallet and enter another merchant's wallet UUID.
+Check both full IDs and the exact amount before ticking the confirmation box.
+UUID confirmation does not establish the recipient's identity. Confirm the ID
+independently. There is no public directory, conversion, fee or bank transfer.
+Only the server can check the destination's ownership, currency and capacity.
+Incoming and outgoing entries belong to the selected wallet.
+
+Transactions shows one wallet's newest entries first, 20 per page. Amounts
+and historical resulting balances use that wallet's currency. Payment, refund
+and transfer references identify linked entries. Unlinked credits and debits
+are manual. Refresh after concurrent activity because new entries can shift pages.
 
 ## Confirmation and recovery
 
@@ -52,9 +88,12 @@ regressions, `npm run lint` for ESLint and `npm run build` to generate `dist/`.
   After confirmation the UI reloads the resource. The dashboard reads fresh
   listings when reopened. A failed refresh does not undo a committed operation.
   Use Refresh to read the latest data. Do not repeat a confirmed write.
-- Each credit, debit and payment creation gets one UUID. If the response
-  is lost, use **Retry same operation** in the dialog. It sends the same key
-  and frozen payload. Payment creation returns 201 for a new payment and
+- Each credit, debit, payment creation, refund and transfer gets one UUID.
+  Refund keys belong to the payment and transfer keys to the sender wallet.
+  Refund and transfer creation return 201 for a new entry and 200 for a replay.
+  If the response is lost, use **Retry same operation** in the dialog. It
+  retains the original payment or wallet, key and frozen payload even if the
+  underlying page changes. Payment creation returns 201 for a new payment and
   200 for a replay. Manual entries return 200 in both cases. Their historical
   balance is never used in place of the current wallet balance.
 - Wallet creation has no key. **Check records** searches the authenticated

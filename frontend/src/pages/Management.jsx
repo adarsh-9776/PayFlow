@@ -34,7 +34,7 @@ function Form({ kind, record }) {
   </form>
 }
 
-function Status({ value }) {
+export function Status({ value }) {
   return <span className={'badge ' + value}>{value.replaceAll('_', ' ')}</span>
 }
 
@@ -49,6 +49,12 @@ function Detail({ row, wallet }) {
       </>}
       <p>Created · {utc(row.createdAt)}</p>
       <p>Updated · {utc(row.updatedAt)}</p>
+      {wallet && <div className="actions flex-wrap mt-4">
+        <Link className="secondary" to={'/transfers/' + row.id}>Transfers</Link>
+        <Link className="secondary" to={'/transactions/' + row.id}>Transactions</Link>
+      </div>}
+      {!wallet && row.status === 'SUCCESS' &&
+        <Link className="secondary mt-4" to={'/refunds/' + row.id}>Manage refunds</Link>}
       {!wallet && row.status === 'PENDING' && <Form kind="process" record={row} />}
     </section>
     {wallet && <section className="card p-5">
@@ -60,23 +66,35 @@ function Detail({ row, wallet }) {
   </>
 }
 
-function Listing({ data, wallet, setPage }) {
-  const { items, page, totalElements, size } = data
+export function Pagination({ data, setPage }) {
+  const { page, totalElements, size } = data
+  return (
+    <div className="actions mt-5 flex-wrap">
+      <button className="secondary" disabled={!page} onClick={() => setPage(page - 1)}>Previous</button>
+      <span>Page {page + 1} · {totalElements} total</span>
+      <button className="secondary" disabled={(page + 1) * size >= totalElements}
+        onClick={() => setPage(page + 1)}>Next</button>
+    </div>
+  )
+}
+
+export function Listing({ data, wallet, setPage, destination }) {
+  const { items } = data
   return <>
     {!items.length ? <Feedback state="empty">No matching records.</Feedback> : wallet ?
       <div className="wallet-grid">{items.map(row =>
-        <Link className="card p-5" key={row.id} to={'/wallets/' + row.id}>
+        <Link className="card p-5" key={row.id} to={'/' + (destination || 'wallets') + '/' + row.id}>
           <h2><Wallet size={18} />{row.currency}</h2>
           <p className="mt-4">Available balance</p>
           <strong className="text-xl block my-2">{format(row.balance)}</strong>
-          <span className="text-link">Manage wallet →</span>
+          <span className="text-link">{destination ? 'Select wallet' : 'Manage wallet'} →</span>
         </Link>)}</div> :
       <section className="card overflow-x-auto">
         <table className="live-table" aria-label="Payments">
           <thead><tr><th>Created (UTC)</th><th>Payment</th><th>Status</th><th>Amount</th></tr></thead>
           <tbody>{items.map(row => <tr key={row.id}>
             <td data-label="Created">{utc(row.createdAt)}</td>
-            <td data-label="Payment"><Link className="text-link" to={'/payments/' + row.id}
+            <td data-label="Payment"><Link className="text-link" to={'/' + (destination || 'payments') + '/' + row.id}
               aria-label={'Payment ' + row.id}>{row.id.slice(0, 8)} →</Link></td>
             <td data-label="Status"><div className="grid justify-items-start gap-1">
               <Status value={row.status} /><Status value={row.refundStatus} /></div></td>
@@ -84,12 +102,7 @@ function Listing({ data, wallet, setPage }) {
           </tr>)}</tbody>
         </table>
       </section>}
-    <div className="actions mt-5 flex-wrap">
-      <button className="secondary" disabled={!page} onClick={() => setPage(page - 1)}>Previous</button>
-      <span>Page {page + 1} · {totalElements} total</span>
-      <button className="secondary" disabled={(page + 1) * size >= totalElements}
-        onClick={() => setPage(page + 1)}>Next</button>
-    </div>
+    <Pagination data={data} setPage={setPage} />
   </>
 }
 

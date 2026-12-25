@@ -1,11 +1,12 @@
+import { findWallet } from '../utils/operation'
 import { useEffect, useEffectEvent, useState } from 'react'
 import { useSession } from '../context/Session'
 
-export default function useRecords(resource, page = 0, status = '', id) {
+export default function useRecords(resource, page = 0, status = '', id, entryId) {
   const { send, version, wait, initial, setInitial } = useSession()
   const [refresh, setRefresh] = useState(0)
   const [result, setResult] = useState(null)
-  const key = [resource, page, status, id, version, refresh].join(':')
+  const key = [resource, page, status, id, entryId, version, refresh].join(':')
   const dashboard = resource === 'dashboard'
 
   const read = useEffectEvent(async signal => {
@@ -22,8 +23,11 @@ export default function useRecords(resource, page = 0, status = '', id) {
         const paymentPage = await send({ resource: 'payments' }, signal)
         if (!paymentPage) return
         data = { walletPage, paymentPage }
+      } else if (resource === 'originalWallet') {
+        data = await findWallet(id, options => send(options, signal))
+        if (data === null) throw new Error('Original wallet unavailable.')
       } else {
-        data = await send({ resource, page, status, id }, signal)
+        data = await send({ resource, page, status, id, entryId }, signal)
       }
       if (data && !signal.aborted) setResult({ key, data })
     } catch (failure) {

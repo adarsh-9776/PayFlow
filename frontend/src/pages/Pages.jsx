@@ -81,6 +81,6 @@ export function SessionInfo() {
     <h1>Settings</h1>
     <p className="mt-4">Local merchant session · Simulation mode</p>
     <p>Reload or log out to clear this session. Logout does not revoke the server key.</p>
-    <p>Refunds, transfers and full transaction history are unavailable.</p>
+    <p>All ledger operations are simulated. Confirm destination wallet IDs independently.</p>
   </section>
 }

@@ -31,7 +31,7 @@ Omit status for all payments. Both lists require X-API-Key, accept sizes 1–100
 share the Redis quota and return items, page, size and totalElements. V8 adds the
 merchant payment history index. Rebuild old application images to use these routes.
 
-**Local merchant workspace (Phase 2.4).** From [frontend](frontend/README.md),
+**Local merchant workspace (Phase 2.5).** From [frontend](frontend/README.md),
 run `npm ci` and `npm run dev`, then open http://127.0.0.1:5173/access.
 Explore sample data offline or start the backend and enter a disposable demo key.
 The loopback Vite proxy forwards authenticated requests to 127.0.0.1:8081.
@@ -51,8 +51,12 @@ Creation moves no funds. Only server approval debits the matching wallet.
 After an uncertain outcome, follow the [recovery instructions](frontend/README.md#confirmation-and-recovery).
 Reload and logout discard retry keys. If a confirmed operation is followed
 by a read failure, refresh the record without submitting the operation again.
-The UI does not yet support issuing
-refunds, transfers or complete transaction history.
+The UI covers [all 16 business endpoints](frontend/README.md#live-api-inventory).
+Select a successful wallet-funded payment to refund part or all of the
+remaining amount and inspect its refunds. Select a wallet to send simulated
+funds, inspect incoming and outgoing transfers or page through its ledger.
+Check the recipient wallet UUID independently. The application cannot
+verify recipient identity. There is no global refund or transaction feed.
 Docker and Kubernetes remain backend workflows.
 
 ## Run the complete stack in Docker
