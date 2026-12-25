@@ -1,6 +1,6 @@
 # PayFlow
 
-PayFlow is a Java backend portfolio project with a read-only React dashboard for **simulated payments only**.
+PayFlow is a Java backend portfolio project with a React merchant workspace for **simulated payments only**.
 It never contacts a payment provider or moves real money. The problem it addresses
 is keeping balances, transaction history and events consistent when a request is
 retried, two operations compete for the same balance, or Kafka is unavailable.
@@ -31,11 +31,11 @@ Omit status for all payments. Both lists require X-API-Key, accept sizes 1–100
 share the Redis quota and return items, page, size and totalElements. V8 adds the
 merchant payment history index. Rebuild old application images to use these routes.
 
-**Local merchant dashboard (Phase 2.3).** From [frontend](frontend/README.md),
+**Local merchant workspace (Phase 2.4).** From [frontend](frontend/README.md),
 run `npm ci` and `npm run dev`, then open http://127.0.0.1:5173/access.
 Explore sample data offline or start the backend and enter a disposable demo key.
-The loopback Vite proxy forwards the two authenticated listings to 127.0.0.1:8081.
-Wallet HTTP 200 validates access. Each refresh reads up to 20 wallets and the
+The loopback Vite proxy forwards authenticated requests to 127.0.0.1:8081.
+Wallet HTTP 200 validates access. Each dashboard refresh reads up to 20 wallets and the
 20 newest payments. Activity, status counts and per-currency refund sums cover
 only the loaded records. Original decimal tokens and scaled BigInt units preserve
 four-place precision. Live access requires native JSON reviver source tokens,
@@ -45,7 +45,14 @@ Logout cancels requests. Reload, logout or a 401 clears the in-memory session.
 429 responses require waiting before manual retry. Network and dependency
 failures do not imply invalid credentials. Browser JavaScript can access keys.
 Public deployment requires an approved [session design](docs/ARCHITECTURE.md#browser-security-proposal).
-No financial forms, public wallet directory or new CORS policy are included.
+Use Wallets to create currency wallets and confirm simulated credits and debits.
+Use Payments to filter records, create pending payments and confirm processing.
+Creation moves no funds. Only server approval debits the matching wallet.
+After an uncertain outcome, follow the [recovery instructions](frontend/README.md#confirmation-and-recovery).
+Reload and logout discard retry keys. If a confirmed operation is followed
+by a read failure, refresh the record without submitting the operation again.
+The UI does not yet support issuing
+refunds, transfers or complete transaction history.
 Docker and Kubernetes remain backend workflows.
 
 ## Run the complete stack in Docker

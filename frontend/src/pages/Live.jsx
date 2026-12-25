@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react'
 import { Bar, BarChart, ResponsiveContainer, XAxis, YAxis, Tooltip } from 'recharts'
-import { useSession } from '../context/Session'
+import useRecords from '../hooks/useRecords'
+import { Link } from 'react-router-dom'
 import { Feedback } from '../components/Records'
 import { decimal, units } from '../utils/money'
 
@@ -78,13 +79,17 @@ function Overview({ walletPage, paymentPage }) {
 }
 
 export default function Live() {
-  const { data, busy, error, wait, load } = useSession()
+  const { data, busy, error, wait, reload } = useRecords('dashboard')
   return <>
     <div className="heading">
-      <div><h1>Dashboard</h1><p>Live merchant data · Simulated funds · Read only</p></div>
-      <button className="button" disabled={busy || wait > 0} onClick={() => load()}>
+      <div><h1>Dashboard</h1><p>Live merchant data · Simulated funds</p></div>
+      <button className="button" disabled={busy || wait > 0} onClick={reload}>
         <RefreshCw size={16} />{wait ? 'Retry in ' + wait + 's' : 'Refresh'}
       </button>
+    </div>
+    <div className="actions mb-5 flex-wrap">
+      <Link className="button" to="/payments">New payment</Link>
+      <Link className="secondary" to="/wallets">Manage wallets</Link>
     </div>
     {busy && <Feedback state="loading" />}
     {error && <Feedback state="error">{error}</Feedback>}

@@ -29,7 +29,7 @@ export default function Access() {
         <p>Local demonstration only · Simulated funds</p>
         <p>Use a disposable development key. This tab keeps it in memory until logout or reload.</p>
         {!compatible ? <Feedback state="error">
-          This browser cannot preserve exact financial amounts. Update your browser to access live data.
+          This browser lacks required financial or session safeguards. Update your browser to access live data.
         </Feedback> : <form onSubmit={submit} autoComplete="off" className="mt-5">
           <label htmlFor="merchant" className="font-semibold">Merchant API key</label>
           <div className="search w-full mt-2">

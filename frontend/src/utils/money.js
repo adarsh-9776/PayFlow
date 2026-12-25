@@ -1,8 +1,9 @@
-const fields = new Set(['balance', 'amount', 'refundedAmount', 'remainingRefundableAmount'])
+const fields = new Set(['balance', 'resultingBalance', 'amount', 'refundedAmount', 'remainingRefundableAmount'])
 
 export function supportsExactMoney() {
   const sample = '999999999999999.9999'
-  return typeof BigInt === 'function' && typeof JSON.rawJSON === 'function' &&
+  return typeof globalThis.crypto?.randomUUID === 'function' && typeof AbortSignal.any === 'function' &&
+    typeof BigInt === 'function' && typeof JSON.rawJSON === 'function' &&
     JSON.parse(sample, (key, value, context) => context?.source) === sample
 }
 
@@ -32,4 +33,19 @@ export function parseFinancial(text) {
 export function serializeFinancial(body) {
   return JSON.stringify(body, (key, value) =>
     fields.has(key) ? JSON.rawJSON(decimal(units(value))) : value)
+}
+
+export function positiveAmount(input) {
+  if (typeof input !== 'string' || !/^\d+(\.\d+)?$/.test(input)) {
+    throw new Error('Enter a positive decimal amount.')
+  }
+  const [whole, fraction = ''] = input.split('.')
+  const digits = fraction.replace(/0+$/, '')
+  const normalized = whole.replace(/^0+(?=\d)/, '')
+  if (digits.length > 4 || normalized.length > 15) {
+    throw new Error('Use up to 15 integer digits and four significant decimal places.')
+  }
+  const amount = units(normalized + (digits ? '.' + digits : ''))
+  if (!amount) throw new Error('Amount must be greater than zero.')
+  return decimal(amount)
 }

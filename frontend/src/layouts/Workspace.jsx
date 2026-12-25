@@ -1,5 +1,6 @@
+import Operation from '../components/Operation'
 import { useSession } from '../context/Session'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
   ArrowLeftRight, ChevronRight, CreditCard, FlaskConical, KeyRound, LayoutDashboard,
@@ -27,7 +28,7 @@ function Sidebar({ close, live }) {
       </div>
       <nav aria-label="Workspace">
         <small>Overview</small>
-        {sections.filter(item => !live || item.path === 'dashboard').map(({ path, label, icon: Icon }) =>
+        {sections.filter(item => !live || ['dashboard', 'wallets', 'payments'].includes(item.path)).map(({ path, label, icon: Icon }) =>
           <NavLink to={prefix + '/' + path} key={path} onClick={close}>
             <Icon />{label}
           </NavLink>
@@ -38,19 +39,26 @@ function Sidebar({ close, live }) {
       </nav>
       <div className="sidebar-note">
         <strong><span className="dot" /> {live ? 'Live workspace' : 'Preview workspace'}</strong>
-        <p>{live ? 'Read only.' : 'Sample data only.'} No real money moves here.</p>
+        <p>{live ? 'Simulated ledger.' : 'Sample data only.'} No real money moves here.</p>
       </div>
     </div>
   )
 }
 
 export default function Workspace({ live = false }) {
+  const [intent, setIntent] = useState(null)
+  const [notice, setNotice] = useState(null)
   const { logout } = useSession()
   const dialog = useRef(null)
   const main = useRef(null)
   const { pathname } = useLocation()
   const path = pathname.split('/')[live ? 1 : 2]?.toLowerCase()
   const label = sections.find(item => item.path === path)?.label ?? 'Settings'
+
+  useEffect(() => {
+    if (!notice || notice.path !== pathname) return
+    return () => setNotice(current => current === notice ? null : current)
+  }, [notice, pathname])
 
   useEffect(() => {
     dialog.current.close()
@@ -81,7 +89,16 @@ export default function Workspace({ live = false }) {
             <span className="profile-name">Preview merchant</span>
           </Link>}
         </header>
-        <main tabIndex="-1" id="main" ref={main}><Outlet /></main>
+        <main tabIndex="-1" id="main" ref={main}>
+          {live && notice?.path === pathname && <div className="notice-box" role="status">{notice.message}
+            <button aria-label="Dismiss message" onClick={() => setNotice(null)}><X size={16} /></button>
+          </div>}
+          <Outlet context={live ? setIntent : null} />
+          {live && intent && <Operation intent={intent} close={message => {
+            setIntent(null)
+            setNotice(message)
+          }} />}
+        </main>
       </div>
     </>
   )

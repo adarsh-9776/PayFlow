@@ -1,10 +1,10 @@
 # PayFlow merchant dashboard
 
 React, React Router, Vite, Tailwind CSS, Lucide React, Recharts and Axios power
-a read-only dashboard for simulated payments. Use a modern browser with
+a merchant workspace for simulated payments. Use a modern browser with
 JSON reviver source support, JSON.rawJSON and BigInt. Node 22.19 and npm 10.9
 were used for verification. The access page checks for exact numeric tokens,
-BigInt and JSON.rawJSON before accepting a key. If the check fails, update the
+BigInt, JSON.rawJSON, crypto.randomUUID and AbortSignal.any before accepting a key. If the check fails, update the
 browser or use the sample preview.
 
 ## Run locally
@@ -33,21 +33,57 @@ regressions, `npm run lint` for ESLint and `npm run build` to generate `dist/`.
   Never put credentials in that address or in frontend environment variables.
 - Enter the 64-character lowercase hexadecimal key. A successful wallet listing
   opens `/dashboard`, even for an empty account. The client then requests payments.
-  `/settings` explains session behaviour. Other live pages are placeholders.
+  `/settings` explains session behaviour. Refund creation, transfers and full
+  wallet history are unavailable.
   Log out to switch merchants or return to the sample workspace.
+
+## Confirmation and recovery
+
+- In `/wallets`, create one wallet per currency using three uppercase letters.
+  Open a wallet to add or withdraw simulated funds. These are ledger entries
+  only. No bank accounts or payment providers are involved.
+- In `/payments`, filter by status or create a pending payment. Creation
+  reserves nothing. Open a payment to see exact values, refund status and UTC
+  timestamps. Only PENDING offers processing. The server approves or declines.
+  Approval debits the matching wallet. A decline is terminal without a debit.
+  A missing or underfunded wallet leaves the payment pending.
+- Confirm each operation in the dialog. Enter positive decimals up to
+  999999999999999.9999. Extra trailing zeros are accepted without rounding.
+  After confirmation the UI reloads the resource. The dashboard reads fresh
+  listings when reopened. A failed refresh does not undo a committed operation.
+  Use Refresh to read the latest data. Do not repeat a confirmed write.
+- Each credit, debit and payment creation gets one UUID. If the response
+  is lost, use **Retry same operation** in the dialog. It sends the same key
+  and frozen payload. Payment creation returns 201 for a new payment and
+  200 for a replay. Manual entries return 200 in both cases. Their historical
+  balance is never used in place of the current wallet balance.
+- Wallet creation has no key. **Check records** searches the authenticated
+  currency-sorted pages and opens the matching wallet if found. Concurrent
+  inserts can shift pages, so a missing match is not proof that creation failed.
+  Processing sends no body or key. **Check records**
+  retrieves current status before another attempt. A 409 requires review,
+  never an automatic replacement key. No financial write retries automatically.
+- The confirmation dialog stays open during in-app navigation while signed in.
+  Escape cannot dismiss an unresolved write. For a keyed operation, choosing
+  **Check records**, logging out or reloading ends in-memory retry protection.
+  The browser may warn before leaving, but a prompt is not guaranteed.
+  Cancellation cannot reverse a submitted request. If the outcome remains
+  unclear, reconcile through the backend and wallet history before creating
+  a new intent. A balance alone cannot identify an individual transaction.
 
 ## Data and session boundaries
 
-Each login or manual refresh requests page 0, size 20 of wallets and payments.
+The dashboard uses page 0, size 20 of wallets and payments. Management pages
+use server-side pagination and the payment status filter resets to page 0.
 The payment total uses totalElements. Charts count payments on represented UTC
 dates. Status counts and per-currency refunds cover only loaded payments.
 Wallet and payment reads are separate snapshots and may change between calls.
-No background polling, financial controls or fallback fixtures are present.
+There is no background polling or fallback to sample data.
 
-The key is sent in X-API-Key on the two allowed reads only. It stays in React
+The key is sent in X-API-Key on same-origin wallet and payment requests. It stays in React
 memory and the input clears on submission. Logout cancels outstanding requests
 and clears session data. Reload requires re-entry. Logout does not revoke keys.
-A 401 clears the session when received. Revocation is detected on the next read.
+A 401 clears the session when received. Revocation is detected on the next request.
 A 429 pauses requests in this tab for Retry-After
 seconds. Redis outages (503), other server errors and network failures display
 safe messages. Each request times out after ten seconds. Retry manually.
@@ -62,10 +98,12 @@ TLS and a trusted same-origin proxy. Static hosting also requires SPA route fall
 - `src/App.jsx`, `layouts/`, `pages/` and `components/` define routes,
   responsive navigation, lazy dashboards and feedback states.
 - `context/Session.jsx` owns the active session. `services/api.js` restricts
-  reads and sanitizes errors. `preview.js` supplies fictional examples only.
+  requests and sanitizes errors. `preview.js` supplies fictional examples only.
+- `hooks/useRecords.js` cancels obsolete reads. `utils/operation.js` captures
+  confirmed details and guards against duplicate submissions.
 - `utils/money.js` reads original numeric tokens using the JSON reviver source.
   Unsupported tokens fail closed. Amounts remain decimal strings, with BigInt
   units of 0.0001 for sums and four-place formatting. The tested serializer
-  emits numeric JSON tokens for future use. Charts use counts only.
+  emits numeric JSON tokens for requests. Charts use counts only.
 - `styles.css` combines Tailwind with navy navigation, blue actions and
   status colours. `public/mark.svg` supplies the logo and favicon.

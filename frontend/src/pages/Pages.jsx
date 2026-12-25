@@ -79,8 +79,8 @@ export function NotFound() {
 export function SessionInfo() {
   return <section className="card p-6">
     <h1>Settings</h1>
-    <p className="mt-4">Local merchant session · Read only · Simulation mode</p>
+    <p className="mt-4">Local merchant session · Simulation mode</p>
     <p>Reload or log out to clear this session. Logout does not revoke the server key.</p>
-    <p>Wallet, payment, refund and transfer actions are unavailable.</p>
+    <p>Refunds, transfers and full transaction history are unavailable.</p>
   </section>
 }
