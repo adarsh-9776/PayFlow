@@ -150,12 +150,12 @@ def exercise():
     print("Health response fields:", sorted(health.keys()), flush=True)
     check(health["status"] == "UP" and "components" not in health and "details" not in health, "Public health")
     migrations = "select string_agg(version, ',' order by installed_rank) from flyway_schema_history where success"
-    check(sql(migrations) == "1,2,3,4,5,6,7", "Fresh migration")
+    check(sql(migrations) == "1,2,3,4,5,6,7,8", "Fresh migration")
     uid = compose("exec", "-T", "payment-service", "id", "-u")
     gid = compose("exec", "-T", "payment-service", "id", "-g")
     check(uid == gid == "10001", "Non-root application")
     check(compose("exec", "-T", "payment-service", "cat", "/proc/1/comm") == "java", "Java PID 1")
-    print("PASS: fresh V1-V7, health UP, UID", uid, flush=True)
+    print("PASS: fresh V1-V8, health UP, UID", uid, flush=True)
     merchants = [str(uuid.uuid4()) for _ in range(3)]
     for merchant, key in zip(merchants, (FIRST, SECOND, LIMITED)):
         digest = hashlib.sha256(key.encode()).hexdigest()
@@ -225,7 +225,7 @@ def exercise():
 
     compose("up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "90", "postgres")
     check(compose("ps", "-q", "postgres") != old_db, "Database was not recreated")
-    check(sql(migrations) == "1,2,3,4,5,6,7" and sql(pending) == "1", "Data lost after database recreation")
+    check(sql(migrations) == "1,2,3,4,5,6,7,8" and sql(pending) == "1", "Data lost after database recreation")
     compose("up", "-d", "--wait", "--wait-timeout", "120", "kafka", timeout=150)
     compose("up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "150",
             "payment-service", timeout=180)
@@ -239,7 +239,7 @@ def exercise():
     compose("restart", "payment-service")
     wait_for("Application restart", lambda: run("docker", "inspect", "-f", "{{.State.Health.Status}}",
              compose("ps", "-q", "payment-service")) == "healthy", 150)
-    check(sql(migrations) == "1,2,3,4,5,6,7", "Unexpected migrations")
+    check(sql(migrations) == "1,2,3,4,5,6,7,8", "Unexpected migrations")
     payload = sql("select payload from outbox_events where event_type='PAYMENT_SUCCEEDED'")
     compose("exec", "-T", "kafka", "/opt/kafka/bin/kafka-console-producer.sh", "--bootstrap-server",
             "kafka:29092", "--topic", "payflow.financial.v1", stdin=payload + "\n", timeout=40)

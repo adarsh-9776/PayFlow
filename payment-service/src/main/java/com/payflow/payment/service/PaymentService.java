@@ -1,6 +1,7 @@
 package com.payflow.payment.service;
 
 import com.payflow.payment.dto.CreatePaymentRequest;
+import com.payflow.payment.dto.PageResponse;
 import com.payflow.payment.dto.PaymentResponse;
 import com.payflow.payment.entity.Payment;
 import com.payflow.payment.entity.Wallet;
@@ -16,7 +17,9 @@ import com.payflow.payment.repository.PaymentRepository;
 import com.payflow.payment.repository.RefundRepository;
 import com.payflow.payment.repository.WalletRepository;
 import com.payflow.payment.repository.WalletTransactionRepository;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -44,6 +47,22 @@ public class PaymentService {
     }
 
     public record CreationResult(PaymentResponse payment, boolean created) {
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageResponse<PaymentResponse> list(UUID merchantId, int page, int size, String status) {
+        if (page < 0 || size < 1 || size > 100 || (long) page * size > Integer.MAX_VALUE) {
+            throw new InvalidPaymentException("Use a nonnegative page within range and a size from 1 to 100.");
+        }
+        PaymentStatus filter;
+        try {
+            filter = status == null ? null : PaymentStatus.valueOf(status);
+        } catch (IllegalArgumentException invalid) {
+            throw new InvalidPaymentException("Use PENDING, PROCESSING, SUCCESS or FAILED for status.");
+        }
+        var results = payments.listPayments(merchantId, filter, PageRequest.of(page, size));
+        return PageResponse.from(results.map(row -> PaymentResponse.from(
+                row.getPayment(), row.getRefunded(), row.getFunded())));
     }
 
     @Transactional

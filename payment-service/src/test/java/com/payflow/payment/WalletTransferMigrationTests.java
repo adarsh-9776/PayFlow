@@ -95,5 +95,17 @@ class WalletTransferMigrationTests {
         assertThat(jdbc.queryForMap("select * from transfer_upgrade.wallet_transfers")).isEqualTo(originalTransfer);
         assertThat(jdbc.queryForList("select * from transfer_upgrade.outbox_events")).isEmpty();
         assertThat(jdbc.queryForList("select * from transfer_upgrade.processed_events")).isEmpty();
+
+        // V8 adds only the listing index to the populated V7 schema.
+        assertThat(migration.target("8").load().migrate().migrationsExecuted).isOne();
+        assertThat(jdbc.queryForObject("""
+                select indexdef from pg_indexes where schemaname = 'transfer_upgrade'
+                and tablename = 'payments' and indexname = 'payments_merchant_history'
+                """, String.class)).contains("(merchant_id, created_at DESC, id DESC)");
+        assertThat(jdbc.queryForList(wallets)).isEqualTo(balances);
+        assertThat(jdbc.queryForList(entries)).isEqualTo(ledger);
+        assertThat(jdbc.queryForMap("select * from transfer_upgrade.payments")).isEqualTo(paid);
+        assertThat(jdbc.queryForMap("select * from transfer_upgrade.refunds")).isEqualTo(returned);
+        assertThat(jdbc.queryForMap("select * from transfer_upgrade.wallet_transfers")).isEqualTo(originalTransfer);
     }
 }

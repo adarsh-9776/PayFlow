@@ -2,6 +2,8 @@ package com.payflow.payment.repository;
 
 import com.payflow.payment.entity.Wallet;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -12,6 +14,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface WalletRepository extends Repository<Wallet, UUID> {
+
+    Page<Wallet> findByMerchantIdOrderByCurrencyAsc(UUID merchantId, Pageable pageable);
 
     @Modifying
     @Query(value = """

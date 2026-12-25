@@ -21,7 +21,7 @@ Merchant client
   Grafana -> Prometheus -> authenticated Actuator endpoint
 ```
 
-Controllers bind the [14 HTTP operations](API.md) to DTOs. Services receive dependencies
+Controllers bind the [16 HTTP operations](API.md) to DTOs. Services receive dependencies
 through constructors and own the transaction boundaries. Entities guard balance and
 payment state changes. Repositories handle lookup, pagination and locks. Controller advice
 maps expected failures to status and message. Security filters handle authentication and
@@ -77,6 +77,43 @@ Offset pagination and separate reads can observe different snapshots during conc
   History is immutable through application operations. Privileged SQL is outside that guarantee.
 - V7 uniquely identifies a financial outcome by aggregate type and ID and a consumer
   receipt by consumer group and event ID. It creates no historical events.
+- V8 indexes merchant ID followed by descending payment creation time and UUID.
+  The previous merchant/key index supports idempotency but cannot supply that ordering.
+  The wallet merchant/currency uniqueness index already supports its list order.
+
+## Merchant lists
+
+The authenticated UUID scopes both the rows and counts. Both GET routes use the normal
+Redis quota. Page numbering starts at zero with a default size of 20 and a maximum of
+100. Wallets sort by currency. Payments accept an optional exact payment status and
+sort newest first with UUID as the tie-breaker. The payment projection reads the payment,
+linked debit existence and refund sum in one statement. The unique payment reference and
+refund history index support those lookups. This avoids separate repository calls per
+item. Each list endpoint starts a read-only REPEATABLE READ transaction so the page
+and its optional count share a snapshot. Financial writes retain PostgreSQL's default
+READ COMMITTED isolation or request it explicitly for refunds and transfers.
+Separate page requests can still drift. Deep offsets and selective status
+filters can scan many rows. Measure before adding another index.
+
+## Browser security proposal
+
+For a local demo, use the [temporary key and same-origin proxy](API.md#browser-integration-decisions).
+Use lossless decimal tokens and confirm the destination UUID manually. A proxy alone does
+not authenticate the user or verify the recipient.
+
+**Public deployment requires approval.** Authenticate the user at a trusted same-origin
+server. Resolve authorized merchant membership server-side and isolate each session by
+user and active merchant. Generate a fresh opaque random session ID on login and merchant
+change. Store only its digest, identity, expiry and a restricted credential reference
+server-side. Retrieve the merchant key from protected storage for internal requests only.
+Strip browser-supplied API keys and never share a default merchant across users.
+
+Use HTTPS and a host-only `__Host-` session cookie with Secure, HttpOnly, SameSite=Lax
+and Path=/. Enforce idle and absolute expiry server-side (proposed 15 minutes and 8 hours).
+Require a session-bound CSRF token and validate Origin for state changes, including logout.
+The current header-authenticated API's CSRF configuration is unsuitable for cookie sessions.
+Invalidate sessions on logout, revocation or expiry. Expire the cookie, clear browser state
+and prevent caching of private responses. No session endpoint or cookie handling exists yet.
 
 ## Why an outbox?
 

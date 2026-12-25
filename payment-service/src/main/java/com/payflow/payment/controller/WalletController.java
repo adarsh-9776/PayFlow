@@ -1,6 +1,7 @@
 package com.payflow.payment.controller;
 
 import com.payflow.payment.dto.TransferDtos;
+import com.payflow.payment.dto.PageResponse;
 import com.payflow.payment.dto.WalletDtos.BalanceRequest;
 import com.payflow.payment.dto.WalletDtos.CreateRequest;
 import com.payflow.payment.dto.WalletDtos.HistoryResponse;
@@ -36,6 +37,13 @@ public class WalletController {
     public WalletController(WalletService wallets, WalletTransferService transfers) {
         this.wallets = wallets;
         this.transfers = transfers;
+    }
+
+    @GetMapping
+    public PageResponse<WalletResponse> list(@AuthenticationPrincipal UUID merchantId,
+                                            @RequestParam(defaultValue = "0") int page,
+                                            @RequestParam(defaultValue = "20") int size) {
+        return wallets.list(merchantId, page, size);
     }
 
     @PostMapping

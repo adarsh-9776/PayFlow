@@ -1,7 +1,7 @@
 # PayFlow business API
 
 Local base URL `http://127.0.0.1:8081`. All money movements are simulated.
-The 14 routes below come from PaymentController, RefundController and WalletController.
+The 16 routes below come from PaymentController, RefundController and WalletController.
 Examples are illustrative snapshots, not a sequence of calls against the development database.
 Replace every path placeholder with a UUID. No query parameters are required.
 
@@ -379,33 +379,100 @@ Auth. Use either participating wallet owned by the caller. Invalid IDs return 40
 }
 ```
 
+### 15. `GET /api/v1/wallets`
+
+Auth, Page. Example: `GET /api/v1/wallets?page=0&size=20`.
+Only the authenticated merchant's wallets appear. Currency ascending is deterministic
+because each currency is unique per merchant. Invalid pagination returns 400.
+
+**Request** — no body.
+
+**Response** 200
+
+```json
+{
+  "items": [
+    {
+      "id": "aaaabbbb-1234-4cde-8abc-000000000002",
+      "merchantId": "aaaabbbb-1234-4cde-8abc-000000000001",
+      "currency": "INR",
+      "balance": 100,
+      "createdAt": "2026-01-01T12:00:00Z",
+      "updatedAt": "2026-01-01T12:01:00Z"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1
+}
+```
+
+### 16. `GET /api/v1/payments`
+
+Auth, Page. Example: `GET /api/v1/payments?status=SUCCESS&page=0&size=20`.
+Omit status for all payments or supply one exact value: PENDING, PROCESSING, SUCCESS
+or FAILED. Blank, repeated or unknown status and invalid pagination return 400.
+Results are ordered by createdAt descending, then PostgreSQL UUID descending.
+Each item has the detail response fields. A successful payment can be fully refunded.
+The status filter applies to payment status only.
+
+**Request** — no body.
+
+**Response** 200
+
+```json
+{
+  "items": [
+    {
+      "id": "aaaabbbb-1234-4cde-8abc-000000000003",
+      "merchantId": "aaaabbbb-1234-4cde-8abc-000000000001",
+      "amount": 25,
+      "currency": "INR",
+      "status": "SUCCESS",
+      "createdAt": "2026-01-01T12:02:00Z",
+      "updatedAt": "2026-01-01T12:03:00Z",
+      "refundedAmount": 5,
+      "remainingRefundableAmount": 20,
+      "refundStatus": "PARTIALLY_REFUNDED"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1
+}
+```
+
+Both lists ignore client-supplied merchant identity. Do not send an idempotency key.
+No matches return HTTP 200 with `{"items":[],"page":0,"size":20,"totalElements":0}`
+at default pagination. An out-of-range page retains the matching total. Refresh from
+page zero when changing filters. Neither endpoint permits public discovery.
+
 ## Browser integration decisions
 
-Use relative `/api/v1` paths behind a same-origin development proxy. Separate ports are
-different origins. The current security chain has no browser CORS allowlist. JSON and
-custom headers trigger a preflight from a different origin. A proxy solves routing only.
-Never bundle merchant credentials in JavaScript, build-time variables, URLs, storage or logs.
-A shared proxy that adds one merchant key for everyone would give every visitor that merchant's
-authority, including simulated credit. A production browser client needs an approved trusted
-server-side identity boundary. The monitoring Bearer token is never a frontend credential.
+**Local simulation only.** Use a loopback development proxy with a fixed backend
+and relative `/api/v1` URLs. Manually enter a disposable merchant key, clear the
+input and retain the value only in temporary application memory. Send it only
+to this API in X-API-Key. Never place it in source, build variables, URLs, logs,
+analytics, localStorage, sessionStorage, IndexedDB or persisted state. On logout,
+cancel outstanding requests, discard the key and clear merchant data and caches.
+Reload requires re-entry. Logout does not revoke the server credential. Browser
+JavaScript, including injected scripts, can access in-memory keys.
 
-The API accepts decimal JSON numbers. Keep input as decimal text until validated and use
-lossless decimal parsing and serialization for the full range. Standard JavaScript Number
-can lose precision before rendering. Never recompute authoritative balances in the browser.
-Refresh the wallet after mutations and the payment after refunds. An idempotent manual
-response shows the original resultingBalance. Render UTC ISO 8601 instants in the user's
-time zone and keep the original values for diagnostics. PROCESSING can be transient within
-a single transaction. A 200 processing response must be checked for FAILED.
+**Money.** Read response text with a lossless JSON parser that retains numeric tokens
+before conversion. Ordinary response.json() can already lose digits. Keep form inputs
+as decimal strings. Validate precision, split the digits, pad the fractional part to
+four places and use BigInt units of 0.0001 for exact local arithmetic. For example,
+999999999999999.9999 corresponds to 9999999999999999999 units. Use a lossless
+serializer to emit validated unquoted decimal tokens, never a float or raw BigInt.
+Support exponent notation when reading numbers. Refresh authoritative balances
+after mutations. Transaction resultingBalance describes the original operation.
+Render UTC timestamps in the user's time zone. Check FAILED even on HTTP 200.
 
-### Decisions requiring approval
+**Recipient.** Collect the receiver wallet UUID manually. Before submitting, show
+the complete UUID, source wallet, amount and currency for explicit confirmation.
+This confirms the entered destination only. It cannot establish recipient identity.
 
-- There is no merchant login, self-service provisioning or browser session. Decide how
-  a trusted server will authenticate users and map them to merchant credentials.
-- There is no endpoint to list wallets or payments or resolve a wallet by currency.
-  A demo can retain returned UUIDs or use operator-provided IDs. An existing merchant
-  cannot reconstruct a complete dashboard after losing them. Consider owner-scoped lists.
-- A recipient UUID must be supplied out of band. Decide whether recipient confirmation
-  is needed before enabling transfers. No public directory exists.
-- If separate origins are mandatory, specify exact allowed origins, request headers,
-  methods and exposed response headers (Location, Retry-After and both quota headers)
-  before changing CORS. No browser policy or endpoint was added here.
+**Public deployment.** The [server-side session proposal](ARCHITECTURE.md#browser-security-proposal)
+requires approval. There is no browser login, recipient verification or cross-origin
+allowlist. Different localhost ports are different origins. Custom headers trigger
+preflight for direct cross-origin calls. Keep routing same-origin.

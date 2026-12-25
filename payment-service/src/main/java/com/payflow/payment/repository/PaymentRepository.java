@@ -1,7 +1,10 @@
 package com.payflow.payment.repository;
 
 import com.payflow.payment.entity.Payment;
+import com.payflow.payment.enums.PaymentStatus;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -13,6 +16,26 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface PaymentRepository extends JpaRepository<Payment, UUID> {
+
+    interface PaymentSummary {
+        Payment getPayment();
+        BigDecimal getRefunded();
+        boolean getFunded();
+    }
+
+    // Both indexed lookups run in the same database snapshot as the payment.
+    @Query(value = """
+            select p as payment,
+                   (select coalesce(sum(r.amount), 0) from Refund r where r.paymentId = p.id) as refunded,
+                   exists (select t.id from WalletTransaction t where t.paymentId = p.id) as funded
+            from Payment p
+            where p.merchantId = :merchantId and (:status is null or p.status = :status)
+            order by p.createdAt desc, p.id desc
+            """, countQuery = """
+            select count(p) from Payment p
+            where p.merchantId = :merchantId and (:status is null or p.status = :status)
+            """)
+    Page<PaymentSummary> listPayments(UUID merchantId, PaymentStatus status, Pageable pageable);
 
     @Modifying
     @Query(value = """

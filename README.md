@@ -10,7 +10,7 @@ and event consumer. Merchants can fund and debit simulated wallets, transfer fun
 process payments and issue full or partial refunds. Creating a payment reserves
 nothing. Approval debits the merchant's wallet in the payment currency.
 
-- [API reference](docs/API.md) covers all 14 business routes, request and response
+- [API reference](docs/API.md) covers all 16 business routes, request and response
   examples, error handling and browser integration decisions.
 - [Architecture](docs/ARCHITECTURE.md) explains the transaction boundaries, database
   guarantees, lock order, delivery semantics and operational trade-offs.
@@ -24,9 +24,19 @@ and Grafana. The Maven Wrapper builds the project. JUnit, Mockito and Testcontai
 support testing. Docker Compose and local Kubernetes provide alternate deployment
 workflows. GitHub Actions defines CI. Hosted execution is pending.
 
-**Browser readiness:** The API supports an ID-driven demo. There is no browser login,
-wallet list or payment list. Keep merchant keys on a trusted server. Agree on identity
-mapping and same-origin routing before connecting a browser. No frontend is included.
+**Frontend readiness (Phase 2.1).** Authenticated merchants can call
+`GET /api/v1/wallets?page=0&size=20` (currency ascending) and
+`GET /api/v1/payments?page=0&size=20&status=SUCCESS` (newest first).
+Omit status for all payments. Both lists require X-API-Key, accept sizes 1–100,
+share the Redis quota and return items, page, size and totalElements. V8 adds the
+merchant payment history index. Rebuild old application images to use these routes.
+
+For a loopback-only demo, plan a same-origin proxy and manually entered key held
+only in memory until logout or reload. JavaScript can read it. Public use requires
+a separate approved session design. Preserve monetary JSON tokens without converting
+them to JavaScript Number. Confirm the manually entered destination UUID before
+sending funds. It does not verify identity. See [browser decisions](docs/API.md#browser-integration-decisions).
+No frontend, login, public wallet directory or new CORS policy is included.
 
 ## Run the complete stack in Docker
 
@@ -166,7 +176,7 @@ existing isolated test suite independently from this Compose project.
 ## Merchant authentication
 
 Start PostgreSQL, Redis, Kafka and the application as described below. Flyway
-must apply V2 before provisioning and V7 before running the integrated workflow. Only GET `/actuator/health` is public.
+must apply V2 before provisioning and V8 before running the integrated workflow. Only GET `/actuator/health` is public.
 All payment and wallet requests require a single `X-API-Key` header. Use synthetic data
 only. Never send card numbers, security codes or bank credentials.
 
@@ -1144,7 +1154,14 @@ The first run requires internet access for dependencies and Docker images.
 The default test profile disables delivery. KafkaEventTests and ScheduledEventTests
 enable dedicated Kafka and PostgreSQL Testcontainers with dynamic connections.
 Run `.\mvnw.cmd -pl payment-service "-Dtest=KafkaEventTests,ScheduledEventTests,FinancialOutboxTests" test`
-for focused tests. The upgrade test also migrates a populated V6 schema to V7.
+for focused tests. The upgrade test migrates a populated schema through V7
+and V8 and checks the payment index and existing financial records.
+
+MerchantListingTests exercises both list routes against PostgreSQL, including
+the maximum monetary value in raw JSON. It counts Hibernate statements for
+a full mixed payment page. MerchantRateLimitTests checks the shared quota
+and both routes during a Redis outage. These checks do not benchmark large
+datasets or simulate a browser session.
 
 `@SpringBootTest` runs the application entry point so both tests and the
 packaged service use UTC as the JVM default before JDBC connects. This avoids
@@ -1253,7 +1270,7 @@ manual, payment and refund entries survive without retroactive transfers.
 Flyway records migrations in `public.flyway_schema_history`. Starting the service
 against an existing development database applies any pending migrations.
 Add the next migration under `payment-service/src/main/resources/db/migration/`
-using the pattern `V8__description.sql`. Leave applied migrations intact.
+using the pattern `V9__description.sql`. Leave applied migrations intact.
 Hibernate uses `ddl-auto=validate` to check mappings after Flyway runs.
 It does not create or update tables.
 
@@ -1392,7 +1409,7 @@ workflow to 35 minutes, with 18 minutes for Maven and 12 for the image build.
    `./mvnw -B -ntp clean verify`. Testcontainers starts isolated PostgreSQL, Redis and Kafka.
    No development services, kubeconfig or real credentials are required.
 3. [The report script](scripts/ci_report.py) reads Surefire XML and writes suite names and
-   numeric counts to `payment-service/target/ci-summary.json`. It rejects fewer than 169 tests,
+   numeric counts to `payment-service/target/ci-summary.json`. It rejects fewer than 176 tests,
    failures, errors or skips. Each concrete `*Tests.java` file under `src/test/java` must
    have a matching Surefire suite. The script compares declared counts with individual cases
    and flags missing, empty, malformed or inconsistent reports. Update this naming convention

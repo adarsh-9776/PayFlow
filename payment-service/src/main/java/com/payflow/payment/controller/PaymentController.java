@@ -1,6 +1,7 @@
 package com.payflow.payment.controller;
 
 import com.payflow.payment.dto.CreatePaymentRequest;
+import com.payflow.payment.dto.PageResponse;
 import com.payflow.payment.dto.PaymentResponse;
 import com.payflow.payment.exception.InvalidPaymentException;
 import com.payflow.payment.service.PaymentService;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
@@ -27,6 +29,14 @@ public class PaymentController {
 
     public PaymentController(PaymentService payments) {
         this.payments = payments;
+    }
+
+    @GetMapping
+    public PageResponse<PaymentResponse> list(@AuthenticationPrincipal UUID merchantId,
+                                              @RequestParam(defaultValue = "0") int page,
+                                              @RequestParam(defaultValue = "20") int size,
+                                              @RequestParam(required = false) String status) {
+        return payments.list(merchantId, page, size, status);
     }
 
     @PostMapping

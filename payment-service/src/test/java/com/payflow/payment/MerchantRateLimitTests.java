@@ -118,6 +118,16 @@ class MerchantRateLimitTests {
     }
 
     @Test
+    void bothMerchantListsConsumeTheSharedRedisQuota() throws Exception {
+        assertThat(send("/api/v1/wallets", merchant.key, null).statusCode()).isEqualTo(200);
+        assertThat(send("/api/v1/payments", merchant.key, null).statusCode()).isEqualTo(200);
+        assertThat(send(wallet, merchant.key, null).statusCode()).isEqualTo(404);
+        assertThat(redis.opsForValue().get(counter)).isEqualTo("3");
+        assertThat(send("/api/v1/wallets", merchant.key, null).statusCode()).isEqualTo(429);
+        assertThat(send("/api/v1/payments", merchant.key, null).statusCode()).isEqualTo(429);
+    }
+
+    @Test
     void businessRoutesShareOneQuotaAndOtherMerchantsHaveTheirOwnWindow() throws Exception {
         var created = send("/api/v1/wallets", merchant.key, "{\"currency\":\"INR\"}");
         assertThat(created.statusCode()).isEqualTo(201);
@@ -394,6 +404,8 @@ class MerchantRateLimitTests {
         assertThat(factory.getClientConfiguration().getClientOptions().orElseThrow().getSocketOptions().getConnectTimeout())
                 .isEqualTo(Duration.ofMillis(500));
         redis.hasKey(counter);
+        // Commands that time out during a pause can still consume quota after Redis resumes.
+        var listingMerchant = new TestMerchant(jdbc);
         var before = ledger();
         var docker = REDIS.getDockerClient();
         docker.pauseContainerCmd(REDIS.getContainerId()).exec();
@@ -404,6 +416,8 @@ class MerchantRateLimitTests {
             assertThat(result.statusCode()).isEqualTo(503);
             assertThat(result.body()).isEqualTo("{\"status\":503,\"message\":\"Service temporarily unavailable.\"}");
             assertThat(result.headers().firstValue("Retry-After")).isEmpty();
+            assertThat(send("/api/v1/payments", listingMerchant.key, null).statusCode()).isEqualTo(503);
+            assertThat(send("/api/v1/wallets", listingMerchant.key, null).statusCode()).isEqualTo(503);
             monitor.refresh();
             assertThat(availability("redis")).isZero();
             assertThat(scrape(TOKEN).body()).contains("status=\"503\"", "redis_failure");

@@ -1,6 +1,7 @@
 package com.payflow.payment.service;
 
 import com.payflow.payment.dto.WalletDtos.BalanceRequest;
+import com.payflow.payment.dto.PageResponse;
 import com.payflow.payment.dto.WalletDtos.HistoryResponse;
 import com.payflow.payment.dto.WalletDtos.TransactionResponse;
 import com.payflow.payment.dto.WalletDtos.WalletResponse;
@@ -14,6 +15,7 @@ import com.payflow.payment.repository.WalletRepository;
 import com.payflow.payment.repository.WalletTransactionRepository;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.UUID;
@@ -27,6 +29,15 @@ public class WalletService {
     public WalletService(WalletRepository wallets, WalletTransactionRepository transactions) {
         this.wallets = wallets;
         this.transactions = transactions;
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageResponse<WalletResponse> list(UUID merchantId, int page, int size) {
+        if (page < 0 || size < 1 || size > 100 || (long) page * size > Integer.MAX_VALUE) {
+            throw new InvalidWalletException("Use a nonnegative page within range and a size from 1 to 100.");
+        }
+        var results = wallets.findByMerchantIdOrderByCurrencyAsc(merchantId, PageRequest.of(page, size));
+        return PageResponse.from(results.map(WalletResponse::from));
     }
 
     @Transactional
