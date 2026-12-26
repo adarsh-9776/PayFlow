@@ -1,14 +1,14 @@
-# PayFlow business API
+# PayFlow HTTP API
 
-Local base URL `http://127.0.0.1:8081`. All money movements are simulated.
-The 16 routes below come from PaymentController, RefundController and WalletController.
+Use relative paths through the browser proxy. Direct backend base URL `http://127.0.0.1:8081`. All money movements are simulated.
+The 16 business routes below come from PaymentController, RefundController and WalletController.
 Examples are illustrative snapshots, not a sequence of calls against the development database.
 Replace every path placeholder with a UUID. No query parameters are required.
 
 ## Shared contract
 
 - **Auth** accepts a [browser session](#browser-integration-decisions) or exactly one `X-API-Key: <merchant-key>` header (64 lowercase hexadecimal
-  characters). Obtain it through the [local provisioning procedure](../README.md#merchant-authentication).
+  characters). Obtain it through the [local provisioning procedure](LOCAL.md#merchant-provisioning).
   Merchant identity comes from the principal. Never submit a merchant ID to select the sender.
 - **JSON** means `Content-Type: application/json`. Send only the fields shown. For requests marked
   “no body”, do not send JSON, including for processing.
@@ -24,7 +24,7 @@ Replace every path placeholder with a UUID. No query parameters are required.
   Page starts at zero, size is 1–100 and page × size must fit a signed 32-bit integer.
   Each response includes items, page, size and totalElements. New inserts can shift later pages.
 - Successful 201 responses include a relative `Location`. All routes can return 401 (missing
-  or invalid key), 403 (access denied), 429 (quota), 503 (rate limiter unavailable) or 500
+  or invalid credentials), 403 (access denied), 429 (quota), 503 (rate limiter unavailable) or 500
   (unexpected failure). Missing and foreign owned resources normally share 404. Invalid UUIDs,
   malformed JSON and bad parameters return 400. JSON routes can return 415 for unsupported media.
   Handle errors by status, not by matching English messages.
@@ -33,10 +33,12 @@ Replace every path placeholder with a UUID. No query parameters are required.
 {"status":429,"message":"Too many requests."}
 ```
 
+## Business endpoints
+
 The default quota is 100 authenticated requests per merchant per 60-second window, shared
-across routes. Admitted requests can still fail validation. Read `X-RateLimit-Limit` and
+across all 16 business routes. Login has its own [limits](ARCHITECTURE.md#browser-authentication). Admitted requests can still fail validation. Read `X-RateLimit-Limit` and
 `X-RateLimit-Remaining` when present. On 429 respect `Retry-After` in seconds. A Redis
-failure returns 503 before business logic. Avoid loops and keep the same key for a retry.
+quota check failure returns 503 before business logic. A proxy timeout or session failure can leave the outcome uncertain. Avoid loops and keep the same key for a retry.
 
 ### 1. `POST /api/v1/wallets`
 
@@ -450,7 +452,25 @@ page zero when changing filters. Neither endpoint permits public discovery.
 ## Browser integration decisions
 
 Use a single origin with relative URLs. Browser authentication adds three
-routes outside the 16 business operations. All responses are private.
+routes outside the 16 business operations. Do not cache session responses.
+Use the exact configured Origin on both POST requests. The browser supplies
+the cookie. No authentication endpoint takes an idempotency key.
+
+| Method and route | Request body | Success |
+|---|---|---|
+| GET `/api/v1/auth/session` | None | 200 with session state and masked CSRF token |
+| POST `/api/v1/auth/login` | JSON with username and password | 204, empty body and replacement cookie |
+| POST `/api/v1/auth/logout` | None | 204, empty body and cookie deletion |
+
+Illustrative anonymous bootstrap response and login body follow. Replace placeholders in memory only.
+
+```json
+{"authenticated":false,"csrfToken":"<masked token from server>"}
+```
+
+```json
+{"username":"demo_user","password":"<entered interactively>"}
+```
 
 1. GET `/api/v1/auth/session` returns 200 with boolean `authenticated` and
    string `csrfToken`. Let the browser manage the HttpOnly cookie.
@@ -476,7 +496,7 @@ four places and use BigInt units of 0.0001 for exact local arithmetic. For examp
 serializer to emit validated unquoted decimal tokens, never a float or raw BigInt.
 Support exponent notation when reading numbers. Refresh authoritative balances
 after mutations. Transaction resultingBalance describes the original operation.
-Render UTC timestamps in the user's time zone. Check FAILED even on HTTP 200.
+The dashboard labels timestamps in UTC. Check FAILED even on HTTP 200.
 
 **Recipient.** Collect the receiver wallet UUID manually. Before submitting, show
 the complete UUID, source wallet, amount and currency for explicit confirmation.

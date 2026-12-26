@@ -23,7 +23,7 @@ regressions, `npm run lint` for ESLint and `npm run build` to generate `dist/`.
 
 ## Production build on localhost
 
-From the repository root, follow the [Compose credential setup](../README.md#setup-and-lifecycle)
+From the repository root, follow the [Compose credential setup](../docs/LOCAL.md#first-run)
 first. Use a provisioned test account. All money movements are simulated.
 
 ```powershell
@@ -49,7 +49,7 @@ address through Docker DNS with a five-second cache. Brief 502 responses
 are possible during replacement. Kubernetes uses the image default and
 resolves the stable Service ClusterIP at startup. Restart the frontend if
 the Service itself is recreated with a new IP. Kubernetes instructions are
-[in the root guide](../README.md#local-kubernetes-frontend-phase-27).
+[in the cluster guide](../docs/KUBERNETES.md).
 
 ### Isolated production browser check
 
@@ -129,8 +129,8 @@ Public deployment requires HTTPS, trusted routing and an operational security re
 - **Preview** — Select Explore sample data or visit `/preview/dashboard`.
   The sample payments, wallets, refunds, transfers, transactions and settings
   pages need no backend. They cannot sign you in or change financial records.
-- **Live local demo** — Start the [backend](../README.md#run-the-complete-stack-in-docker)
-  and [provision a merchant login](../README.md#browser-accounts)
+- **Live local demo** — Start the [backend](../README.md#run-locally)
+  and [provision a merchant login](../docs/LOCAL.md#merchant-provisioning)
   in an isolated demo environment. Use only a trusted local backend.
   Vite forwards `/api/v1/` to http://127.0.0.1:8081. To select another local
   instance set PAYFLOW_API_TARGET to an origin such as `http://127.0.0.1:18081`

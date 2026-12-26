@@ -55,6 +55,23 @@ A burst can cross a window boundary. A Redis restart can reset quotas and a time
 may consume quota even when the API returns 503. Invalid keys never reach the limiter,
 so authentication traffic needs separate protection. Redis holds no financial state.
 
+## Data model
+
+The diagram shows financial relationships. The two transfer edges represent different wallet roles. Source links are optional individually and mutually exclusive. An unlinked ledger entry represents a manual operation.
+
+```mermaid
+erDiagram
+    WALLETS ||--o{ WALLET_TRANSACTIONS : records
+    PAYMENTS ||--o| WALLET_TRANSACTIONS : debits
+    PAYMENTS ||--o{ REFUNDS : permits
+    REFUNDS ||--o| WALLET_TRANSACTIONS : credits
+    WALLETS ||--o{ WALLET_TRANSFERS : sends
+    WALLETS ||--o{ WALLET_TRANSFERS : receives
+    WALLET_TRANSFERS ||--o{ WALLET_TRANSACTIONS : links
+```
+
+The application commits exactly one credit per refund and two entries per transfer. The database constrains which entries are valid and unique. A direct insert into a parent table alone does not create those entries. Merchant ownership uses UUIDs. The outbox uses aggregate type and ID and consumers correlate receipts by event UUID.
+
 ## Financial operations
 
 Flyway owns schema changes. Hibernate validates mappings. PostgreSQL is authoritative.
@@ -172,6 +189,17 @@ Delivery is at least once. Partition keys do not impose global ordering or preve
 reordering during retries. A real provider call would need a different workflow with
 durable attempts, external idempotency and reconciliation outside financial row locks.
 
+## Recovery decisions
+
+| Failure | What the caller should do |
+|---|---|
+| Response lost after a refund or transfer | Keep the key and exact payload. Retry explicitly in the original session. A replay returns the existing result. |
+| Processing timed out | Read the payment. Only a pending payment can be processed again. |
+| Mutation confirmed but refresh failed | Retry the read. Do not repeat the write. |
+| Logout or reload during an unresolved operation | Reconcile server records before starting a new operation. The browser does not persist retry state. |
+| Redis unavailable | Wait for recovery. Session and quota checks can fail closed. A lost response is never proof of rollback. |
+| Kafka unavailable | Inspect pending count and oldest age. The database remains authoritative while delivery catches up. |
+
 ## Operations and evidence
 
 Public health hides details. A separate security chain requires a monitoring Bearer token
@@ -181,6 +209,4 @@ not evidence of an empty queue. Kafka connectivity alone does not prove event de
 
 Maven runs unit and isolated integration tests. The Docker smoke test checks complete
 flows and recovery. The Kubernetes smoke test targets pods separately. Local replicas
-exercise shared state on one node, without database high availability. CI builds a local
-image after verification. See the [runbook](../README.md) for startup, provisioning,
-shutdown, monitoring, CI and limitations.
+exercise shared state on one node, without database high availability. CI builds both images without publishing. See the [local runbook](LOCAL.md) and [cluster guide](KUBERNETES.md).
