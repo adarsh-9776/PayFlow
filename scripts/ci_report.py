@@ -40,5 +40,5 @@ summary = {"totals": totals, "suites": suites, "missing": missing, "invalidRepor
 print(totals)
 if missing or invalid:
     raise SystemExit(f"Missing or invalid suites: {len(missing)}. Invalid reports: {invalid}.")
-if totals["tests"] < 176 or any(totals[key] for key in ("failures", "errors", "skipped")):
-    raise SystemExit("Expected at least 176 tests without failures, errors or skips.")
+if totals["tests"] < 188 or any(totals[key] for key in ("failures", "errors", "skipped")):
+    raise SystemExit("Expected at least 188 tests without failures, errors or skips.")

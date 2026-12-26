@@ -14,12 +14,70 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
+import org.springframework.security.web.csrf.CsrfFilter;
+import org.springframework.session.web.http.DefaultCookieSerializer;
+import org.springframework.session.web.http.CookieSerializer;
+import java.util.Arrays;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 
 @Configuration
 public class SecurityConfiguration {
+
+    private final String origin;
+    private final boolean local;
+
+    public SecurityConfiguration(@Value("${payflow.browser.origin:}") String origin) {
+        this.origin = origin;
+        this.local = origin.matches("http://127[.]0[.]0[.]1:[0-9]{1,5}");
+        if (!origin.isEmpty() && !local && !origin.matches("https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?")) {
+            throw new IllegalArgumentException("Expected an HTTPS browser origin or explicit loopback development origin.");
+        }
+    }
+
+    @Bean
+    CookieSerializer cookieSerializer() {
+        var cookie = new DefaultCookieSerializer();
+        cookie.setCookieName(local ? "PAYFLOW_LOCAL" : "__Host-PAYFLOW");
+        cookie.setCookiePath("/");
+        cookie.setUseSecureCookie(!local);
+        cookie.setUseHttpOnlyCookie(true);
+        cookie.setSameSite("Strict");
+        return cookie;
+    }
+
+    @Bean
+    @Order(2)
+    SecurityFilterChain browser(HttpSecurity http, BrowserAccounts accounts, MerchantRateLimiter limiter,
+                                PayFlowMetrics metrics) throws Exception {
+        return http.securityMatcher(request -> {
+                    String path = request.getServletPath();
+                    if (path.startsWith("/api/v1/auth/")) return true;
+                    return path.startsWith("/api/v1/") && request.getCookies() != null &&
+                            Arrays.stream(request.getCookies()).anyMatch(cookie ->
+                                    cookie.getName().equals(local ? "PAYFLOW_LOCAL" : "__Host-PAYFLOW"));
+                })
+                .securityContext(context -> context.securityContextRepository(
+                        new org.springframework.security.web.context.NullSecurityContextRepository()))
+                .requestCache(cache -> cache.disable())
+                .logout(logout -> logout.disable())
+                // Bind dashboard reads to the same tab's session as well as protecting writes.
+                .csrf(csrf -> csrf.requireCsrfProtectionMatcher(request ->
+                        !("GET".equals(request.getMethod()) && "/api/v1/auth/session".equals(request.getServletPath()))))
+                .addFilterBefore(new BrowserSessionFilter(accounts, origin), CsrfFilter.class)
+                .addFilterAfter(new MerchantRateLimitFilter(limiter, metrics), AuthorizationFilter.class)
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET, "/api/v1/auth/session").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/login").permitAll()
+                        .requestMatchers("/api/v1/auth/logout", "/api/v1/payments", "/api/v1/payments/**",
+                                "/api/v1/wallets", "/api/v1/wallets/**").hasRole("MERCHANT")
+                        .anyRequest().denyAll())
+                .exceptionHandling(errors -> errors
+                        .authenticationEntryPoint((request, response, ex) -> BrowserSessionFilter.reject(response, 401))
+                        .accessDeniedHandler((request, response, ex) -> BrowserSessionFilter.reject(response, 403)))
+                .build();
+    }
 
     @Bean
     @Order(1)
@@ -52,7 +110,7 @@ public class SecurityConfiguration {
                                             MerchantRateLimiter limiter, PayFlowMetrics metrics)
             throws Exception {
         return http
-                // The API uses an explicit request header and no browser-managed credentials.
+                // Only stateless requests reach this chain.
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .requestCache(cache -> cache.disable())

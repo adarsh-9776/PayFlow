@@ -27,24 +27,24 @@ workflows. GitHub Actions defines CI. Hosted execution is pending.
 **Frontend readiness (Phase 2.1).** Authenticated merchants can call
 `GET /api/v1/wallets?page=0&size=20` (currency ascending) and
 `GET /api/v1/payments?page=0&size=20&status=SUCCESS` (newest first).
-Omit status for all payments. Both lists require X-API-Key, accept sizes 1–100,
+Omit status for all payments. Both lists require a browser session or X-API-Key, accept sizes 1–100,
 share the Redis quota and return items, page, size and totalElements. V8 adds the
 merchant payment history index. Rebuild old application images to use these routes.
 
-**Local merchant workspace (Phase 2.5).** From [frontend](frontend/README.md),
+**Merchant workspace (Phase 3.1).** From [frontend](frontend/README.md),
 run `npm ci` and `npm run dev`, then open http://127.0.0.1:5173/access.
-Explore sample data offline or start the backend and enter a disposable demo key.
+Explore sample data offline or start the backend and sign in with a [provisioned account](#browser-accounts).
 The loopback Vite proxy forwards authenticated requests to 127.0.0.1:8081.
-Wallet HTTP 200 validates access. Each dashboard refresh reads up to 20 wallets and the
+The browser checks its Redis session on startup. Each dashboard refresh reads up to 20 wallets and the
 20 newest payments. Activity, status counts and per-currency refund sums cover
 only the loaded records. Original decimal tokens and scaled BigInt units preserve
 four-place precision. Live access requires native JSON reviver source tokens,
 JSON.rawJSON and BigInt. Failed reads never substitute sample data.
 
-Logout cancels requests. Reload, logout or a 401 clears the in-memory session.
-429 responses require waiting before manual retry. Network and dependency
-failures do not imply invalid credentials. Browser JavaScript can access keys.
-Public deployment requires an approved [session design](docs/ARCHITECTURE.md#browser-security-proposal).
+Logout clears private views, cancels outstanding requests and asks the server
+to invalidate the session. Reload restores valid sessions. A 401 or 403 clears
+private state. Respect Retry-After on 429. Connection failures are separate
+from invalid credentials. Review [browser security](docs/ARCHITECTURE.md#browser-authentication).
 Use Wallets to create currency wallets and confirm simulated credits and debits.
 Use Payments to filter records, create pending payments and confirm processing.
 Creation moves no funds. Only server approval debits the matching wallet.
@@ -123,7 +123,7 @@ curl.exe -i http://127.0.0.1:8081/actuator/health
 docker compose @stack logs --tail 50 payment-service
 ```
 
-Open http://127.0.0.1:8080/access using a disposable local merchant key.
+Open http://127.0.0.1:8080/access using a [provisioned browser account](#browser-accounts).
 Port settings PAYFLOW_FRONTEND_PORT, PAYFLOW_APP_PORT, PAYFLOW_DB_PORT, PAYFLOW_KAFKA_PORT,
 PAYFLOW_REDIS_PORT, PAYFLOW_PROMETHEUS_PORT and PAYFLOW_GRAFANA_PORT
 control host mappings. Internal ports remain fixed. Check the target in
@@ -208,8 +208,9 @@ existing isolated test suite independently from this Compose project.
 ## Merchant authentication
 
 Start PostgreSQL, Redis, Kafka and the application as described below. Flyway
-must apply V2 before provisioning and V8 before running the integrated workflow. Only GET `/actuator/health` is public.
-All payment and wallet requests require a single `X-API-Key` header. Use synthetic data
+must apply V9 before provisioning browser accounts. The health endpoint,
+session bootstrap and CSRF-protected login are available without a merchant.
+Programmatic clients send a single `X-API-Key` header without a session cookie. Use synthetic data
 only. Never send card numbers, security codes or bank credentials.
 
 ### Provision a local test merchant
@@ -242,9 +243,48 @@ the digest for a verified merchant UUID to rotate the key or delete the key
 row to revoke access on subsequent requests. There is no public enrollment
 endpoint. Existing V1 payments are never automatically assigned to a key.
 
+### Browser accounts
+
+V9 creates `merchant_accounts` without seeding credentials. Use the existing
+local merchant procedure above first. A trusted operator must independently
+verify which UUID belongs to the merchant. In the intended local Docker Compose
+project, list IDs without printing key hashes and run the interactive helper:
+
+```powershell
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d payment_service -c "SELECT merchant_id FROM merchant_api_keys"'
+python -B scripts/provision_browser.py
+```
+
+The helper accepts a verified UUID, a unique lowercase username (3–64 ASCII
+letters, digits, dot, underscore or hyphen, starting with a letter or digit)
+and a hidden password of 15–256 characters. Use a password manager and a trusted
+terminal. Avoid command-line passwords, tracing and SQL logging. Only a salted
+PBKDF2 hash reaches PostgreSQL. There is no public registration or account recovery.
+API key revocation and browser account revocation are independent. As a database
+operator, use parameterized SQL against the verified merchant ID to set
+`enabled=false` to disable browser access or update `session_version=gen_random_uuid()`
+to revoke all current sessions. Check that exactly one row changed. Password
+changes also invalidate existing sessions on the next request.
+
+For host Java with Vite, set `$env:PAYFLOW_BROWSER_ORIGIN='http://127.0.0.1:5173'`
+in the backend shell before launch. Compose defaults to the loopback frontend
+port and local Kubernetes uses `http://127.0.0.1:8080` via port forwarding.
+Cookies are shared across ports on the same host. Use separate profiles for
+different environments and never mix browser cookies with programmatic keys.
+Rebuild both images and refresh the local cluster image imports after changes.
+
+Without a configured origin, browser login is closed and the cookie is Secure.
+For HTTPS use one exact `PAYFLOW_BROWSER_ORIGIN` such as `https://merchant.example.org`
+without a trailing slash. Only explicit HTTP loopback uses a non-Secure development
+cookie. The local Compose and Kind examples must remain private. Production still
+requires TLS termination, trusted proxy controls, secret management, protected
+Redis and PostgreSQL, auditing, key rotation and security review. Sessions use
+a 15-minute idle timeout and an eight-hour absolute limit. See the
+[session protocol](docs/API.md#browser-integration-decisions).
+
 ### Security architecture and limitations
 
-Spring Security runs a stateless filter before the payment controller.
+For programmatic clients, Spring Security runs a stateless API-key filter.
 `MerchantAuthenticationManager` looks up the digest and returns a UUID
 principal with the merchant role and no credentials. This fast digest is
 for high-entropy machine-generated keys only. Never use human passwords.
@@ -253,8 +293,8 @@ to the service. Repository queries scope reads and row locks to both IDs.
 A merchant ID supplied in JSON cannot change ownership.
 
 Local HTTP is restricted to loopback. Anyone possessing a valid key can
-act as that merchant. Use TLS before any network deployment. Rate limiting,
-automatic key expiry, automated key rotation, production HTTPS configuration
+act as that merchant. Use TLS before any network deployment.
+Automatic key expiry, automated key rotation, production HTTPS configuration
 and production auditing are outside this phase. Rotation replaces the digest
 for the same merchant in a single update. Verify the affected row count and
 switch clients to the new key. Revocation does not cancel in-flight requests.
@@ -1186,14 +1226,17 @@ The first run requires internet access for dependencies and Docker images.
 The default test profile disables delivery. KafkaEventTests and ScheduledEventTests
 enable dedicated Kafka and PostgreSQL Testcontainers with dynamic connections.
 Run `.\mvnw.cmd -pl payment-service "-Dtest=KafkaEventTests,ScheduledEventTests,FinancialOutboxTests" test`
-for focused tests. The upgrade test migrates a populated schema through V7
-and V8 and checks the payment index and existing financial records.
+for focused tests. The upgrade test migrates a populated schema through V9
+and checks the payment index, empty account table and existing financial records.
 
 MerchantListingTests exercises both list routes against PostgreSQL, including
 the maximum monetary value in raw JSON. It counts Hibernate statements for
 a full mixed payment page. MerchantRateLimitTests checks the shared quota
 and both routes during a Redis outage. These checks do not benchmark large
-datasets or simulate a browser session.
+datasets. BrowserSessionTests uses real Redis and PostgreSQL to verify cookie
+rotation, CSRF, isolation, expiry, revocation, logout, throttling and Redis
+failure. The browser suite also exercises all 16 operations with session
+credentials. Its direct API-key probes are separate programmatic clients.
 
 `@SpringBootTest` runs the application entry point so both tests and the
 packaged service use UTC as the JVM default before JDBC connects. This avoids
@@ -1325,9 +1368,9 @@ kubectl config current-context
 kubectl --context docker-desktop get nodes
 Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory | Select-Object AvailableMBytes,CommittedBytes,CommitLimit,PagesOutputPersec
 docker stats --no-stream desktop-control-plane
-docker image inspect payflow-payment:phase114 --format '{{.Id}}'
+docker image inspect payflow-payment:phase31 --format '{{.Id}}'
 # Stream the existing image as binary data into the local Kind node.
-python -c "import subprocess as s; p=s.Popen(['docker','image','save','payflow-payment:phase114'],stdout=s.PIPE); s.run('docker exec -i desktop-control-plane ctr -n k8s.io images import -'.split(),stdin=p.stdout,check=True,timeout=120); p.wait()"
+python -c "import subprocess as s; p=s.Popen(['docker','image','save','payflow-payment:phase31'],stdout=s.PIPE); s.run('docker exec -i desktop-control-plane ctr -n k8s.io images import -'.split(),stdin=p.stdout,check=True,timeout=120); p.wait()"
 python -B scripts/k8s_config.py
 $k = @('--context','docker-desktop','-n','payflow')
 ```
@@ -1429,7 +1472,7 @@ as a shutdown shortcut. Doing so can permanently destroy financial records.
 ## Local Kubernetes frontend (Phase 2.7)
 
 Use the Docker Desktop Kind context and the existing PayFlow setup above.
-Use a current backend build for the listing endpoints and V8. Build the
+Use a current backend build for browser authentication and V9. Build the
 following images before starting the application. Import them into Kind
 without a registry. Keep Compose stopped during this stage.
 
@@ -1438,9 +1481,9 @@ kubectl config current-context
 kubectl --context docker-desktop get nodes
 # Continue only on the local desktop-control-plane node.
 $k = @('--context','docker-desktop','-n','payflow')
-docker build -t payflow-payment:phase114 .
-docker build -t payflow-frontend:phase27 frontend
-python -c "import subprocess as s; p=s.Popen('docker image save payflow-payment:phase114 payflow-frontend:phase27'.split(),stdout=s.PIPE); s.run('docker exec -i desktop-control-plane ctr -n k8s.io images import -'.split(),stdin=p.stdout,check=True,timeout=150); assert p.wait()==0"
+docker build -t payflow-payment:phase31 .
+docker build -t payflow-frontend:phase31 frontend
+python -c "import subprocess as s; p=s.Popen('docker image save payflow-payment:phase31 payflow-frontend:phase31'.split(),stdout=s.PIPE); s.run('docker exec -i desktop-control-plane ctr -n k8s.io images import -'.split(),stdin=p.stdout,check=True,timeout=150); assert p.wait()==0"
 # Start the backend using the staged instructions above, then run:
 kubectl @k rollout status deploy/payment-service --timeout=240s
 kubectl @k apply -f k8s/frontend.yaml
@@ -1452,7 +1495,7 @@ kubectl @k scale deployment frontend --replicas=0
 
 The frontend uses an internal ClusterIP, a read-only root and a writable
 temporary directory. Readiness checks the HTML file and liveness checks Nginx.
-Neither guarantees backend availability. The local smoke check used an isolated
+Neither guarantees backend availability. The Phase 2.7 API-key smoke check used an isolated
 namespace, temporary PostgreSQL storage and Redis, with Kafka publishing disabled.
 It verified pod replacement, browser login and authenticated reads. The seven
 services were not run together in Kubernetes. In Compose, the financial
@@ -1476,7 +1519,7 @@ workflow to 45 minutes, with 18 minutes for Maven and 12 for the backend image b
    `./mvnw -B -ntp clean verify`. Testcontainers starts isolated PostgreSQL, Redis and Kafka.
    No development services, kubeconfig or real credentials are required.
 3. [The report script](scripts/ci_report.py) reads Surefire XML and writes suite names and
-   numeric counts to `payment-service/target/ci-summary.json`. It rejects fewer than 176 tests,
+   numeric counts to `payment-service/target/ci-summary.json`. It rejects fewer than 188 tests,
    failures, errors or skips. Each concrete `*Tests.java` file under `src/test/java` must
    have a matching Surefire suite. The script compares declared counts with individual cases
    and flags missing, empty, malformed or inconsistent reports. Update this naming convention

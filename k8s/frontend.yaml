@@ -24,7 +24,7 @@ spec:
       terminationGracePeriodSeconds: 20
       containers:
         - name: frontend
-          image: payflow-frontend:phase27
+          image: payflow-frontend:phase31
           imagePullPolicy: Never
           ports:
             - {name: http, containerPort: 8080}

@@ -7,7 +7,7 @@ Replace every path placeholder with a UUID. No query parameters are required.
 
 ## Shared contract
 
-- **Auth** means exactly one `X-API-Key: <merchant-key>` header (64 lowercase hexadecimal
+- **Auth** accepts a [browser session](#browser-integration-decisions) or exactly one `X-API-Key: <merchant-key>` header (64 lowercase hexadecimal
   characters). Obtain it through the [local provisioning procedure](../README.md#merchant-authentication).
   Merchant identity comes from the principal. Never submit a merchant ID to select the sender.
 - **JSON** means `Content-Type: application/json`. Send only the fields shown. For requests marked
@@ -449,14 +449,24 @@ page zero when changing filters. Neither endpoint permits public discovery.
 
 ## Browser integration decisions
 
-**Local simulation only.** Use a loopback development proxy with a fixed backend
-and relative `/api/v1` URLs. Manually enter a disposable merchant key, clear the
-input and retain the value only in temporary application memory. Send it only
-to this API in X-API-Key. Never place it in source, build variables, URLs, logs,
-analytics, localStorage, sessionStorage, IndexedDB or persisted state. On logout,
-cancel outstanding requests, discard the key and clear merchant data and caches.
-Reload requires re-entry. Logout does not revoke the server credential. Browser
-JavaScript, including injected scripts, can access in-memory keys.
+Use a single origin with relative URLs. Browser authentication adds three
+routes outside the 16 business operations. All responses are private.
+
+1. GET `/api/v1/auth/session` returns 200 with boolean `authenticated` and
+   string `csrfToken`. Let the browser manage the HttpOnly cookie.
+2. POST `/api/v1/auth/login` with JSON string fields `username` and `password`,
+   the browser's Origin and `X-CSRF-TOKEN` from step 1. Success returns 204.
+   Repeat step 1 to obtain the new token after session rotation.
+3. Send the latest token in `X-CSRF-TOKEN` on **all** browser business requests,
+   including reads. Never mix the cookie with X-API-Key. Keep idempotency
+   headers unchanged. Reload restores the session through step 1.
+4. POST `/api/v1/auth/logout` with Origin and CSRF header, no body. A 204
+   confirms invalidation. Do not assume an interrupted logout succeeded.
+
+Invalid credentials or an expired session return 401. Invalid origin, CSRF
+or mixed credentials return 403. A repeated login while signed in returns
+409. Respect 429 Retry-After. A storage outage can return 503. No automatic
+mutation retries. Credentials and tokens must stay out of URLs and logs.
 
 **Money.** Read response text with a lossless JSON parser that retains numeric tokens
 before conversion. Ordinary response.json() can already lose digits. Keep form inputs
@@ -472,7 +482,5 @@ Render UTC timestamps in the user's time zone. Check FAILED even on HTTP 200.
 the complete UUID, source wallet, amount and currency for explicit confirmation.
 This confirms the entered destination only. It cannot establish recipient identity.
 
-**Public deployment.** The [server-side session proposal](ARCHITECTURE.md#browser-security-proposal)
-requires approval. There is no browser login, recipient verification or cross-origin
-allowlist. Different localhost ports are different origins. Custom headers trigger
-preflight for direct cross-origin calls. Keep routing same-origin.
+**Public deployment.** Use HTTPS and review [session security](ARCHITECTURE.md#browser-authentication).
+Keep routing same-origin. No recipient verification or public registration is provided.

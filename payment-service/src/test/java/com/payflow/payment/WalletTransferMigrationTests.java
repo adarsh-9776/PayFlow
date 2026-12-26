@@ -102,6 +102,8 @@ class WalletTransferMigrationTests {
                 select indexdef from pg_indexes where schemaname = 'transfer_upgrade'
                 and tablename = 'payments' and indexname = 'payments_merchant_history'
                 """, String.class)).contains("(merchant_id, created_at DESC, id DESC)");
+        assertThat(migration.target("9").load().migrate().migrationsExecuted).isOne();
+        assertThat(jdbc.queryForList("select * from transfer_upgrade.merchant_accounts")).isEmpty();
         assertThat(jdbc.queryForList(wallets)).isEqualTo(balances);
         assertThat(jdbc.queryForList(entries)).isEqualTo(ledger);
         assertThat(jdbc.queryForMap("select * from transfer_upgrade.payments")).isEqualTo(paid);

@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useState } from 'react'
 import { useSession } from '../context/Session'
 
 export default function useRecords(resource, page = 0, status = '', id, entryId) {
-  const { send, version, wait, initial, setInitial } = useSession()
+  const { send, version, wait } = useSession()
   const [refresh, setRefresh] = useState(0)
   const [result, setResult] = useState(null)
   const key = [resource, page, status, id, entryId, version, refresh].join(':')
@@ -17,9 +17,8 @@ export default function useRecords(resource, page = 0, status = '', id, entryId)
     try {
       let data
       if (dashboard) {
-        const walletPage = initial || await send({ resource: 'wallets' }, signal)
+        const walletPage = await send({ resource: 'wallets' }, signal)
         if (!walletPage || signal.aborted) return
-        setInitial(null)
         const paymentPage = await send({ resource: 'payments' }, signal)
         if (!paymentPage) return
         data = { walletPage, paymentPage }
@@ -46,7 +45,6 @@ export default function useRecords(resource, page = 0, status = '', id, entryId)
   }, [key])
 
   function reload() {
-    setInitial(null)
     setRefresh(value => value + 1)
   }
 

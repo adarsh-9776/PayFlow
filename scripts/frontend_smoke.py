@@ -1,4 +1,4 @@
-"""Run from the repository root after building both phase27 images."""
+"""Run from the repository root after building both phase31 images."""
 import json
 from pathlib import Path
 import socket
@@ -41,7 +41,7 @@ def verify_events():
 def verify():
     qa.compose("up", "-d", "--no-build", "--wait", "--wait-timeout", "200", "frontend", timeout=220)
     verify_proxy()
-    services = {name: qa.compose("ps", "-q", name) for name in ("frontend", "postgres", "redis")}
+    services = {name: qa.compose("ps", "-q", name) for name in ("frontend", "postgres", "redis", "payment-service")}
     print("Starting Chrome against Nginx", flush=True)
     subprocess.run(["node", "qa/browser.js", "--compose"], cwd="frontend", check=True, timeout=340,
                    input=json.dumps(dict(services, project=qa.PROJECT)), text=True)
@@ -73,9 +73,9 @@ def main():
         override = Path(folder).resolve() / "qa.yaml"
         override.write_text("""services:
   frontend:
-    image: payflow-frontend:phase27
+    image: payflow-frontend:phase31
   payment-service:
-    image: payflow-payment:phase27
+    image: payflow-payment:phase31
     environment:
       JAVA_TOOL_OPTIONS: -Xms48m -Xmx224m -XX:ActiveProcessorCount=2 -XX:+UseSerialGC
   kafka:

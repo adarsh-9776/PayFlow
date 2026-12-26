@@ -34,7 +34,15 @@ public class MerchantRateLimiter {
     }
 
     public Decision check(UUID merchantId) {
-        String key = "payflow:rate:v1:" + merchantId;
+        return check("payflow:rate:v1:" + merchantId, limit, windowMillis);
+    }
+
+    Decision login(String peer, String username) {
+        var source = check("payflow:login:peer:" + peer, 60, 60_000);
+        return source.allowed() ? check("payflow:login:user:" + username, 10, 60_000) : source;
+    }
+
+    private Decision check(String key, int limit, long windowMillis) {
         List<?> result = redis.execute(script, List.of(key), Integer.toString(limit), Long.toString(windowMillis));
         if (result == null || result.size() != 3) {
             throw new IllegalStateException("Invalid rate limit result.");

@@ -7,30 +7,37 @@ import { withStack } from './stack.js'
 
 async function verify(
   browser,
-  { origin: base, merchants: [a, b, c], sql, exposed, revoke, pauseRedis, exhaustQuota },
+  { origin: base, merchants: [a, b, c], passwords, sql, exposed, revoke, pauseRedis, exhaustQuota },
 ) {
   const mark = (message) => console.log(message)
   const p = await browser.newPage({ reducedMotion: 'reduce' })
   const errors = []
+  const sessionIds = new Set()
   p.setDefaultTimeout(9000)
   p.on('pageerror', (e) => errors.push(e.name))
   p.on('console', (msg) => {
-    if (exposed(msg.text())) errors.push('Credential in console')
+    if (exposed(msg.text()) || [...sessionIds].some(value => msg.text().includes(value))) errors.push('Credential in console')
     if (['error', 'warning'].includes(msg.type()) && !msg.text().includes('Failed to load resource'))
       errors.push(msg.type())
   })
   const calls = []
   const responses = []
-  p.on('response', (res) => {
+  p.on('response', async (res) => {
     if (!res.url().startsWith(base + '/api/v1/')) return
     responses.push(res.status())
+    const header = await res.headerValue('set-cookie')
+    const value = header?.match(/(?:PAYFLOW_LOCAL|__Host-PAYFLOW)=([^;]+)/)?.[1]
+    if (value) sessionIds.add(value)
     if (res.status() === 429 && !(Number(res.headers()['retry-after']) > 0)) errors.push('Missing Retry-After')
     if (process.argv.includes('--compose') && res.status() !== 500 &&
         !res.headers()['cache-control']?.includes('no-store')) errors.push('Missing API cache policy')
   })
   p.on('request', (req) => {
     if (exposed(req.url())) errors.push('Credential in URL')
-    if (req.headers()['x-api-key']) {
+    if (req.headers()['x-api-key']) errors.push('Unexpected merchant API key')
+    if (req.headers()['x-csrf-token'] && !req.url().startsWith(base + '/api/v1/')) errors.push('External CSRF header')
+    if (req.url().includes('/api/v1/') && !req.url().includes('/api/v1/auth/')) {
+      if (!req.headers()['x-csrf-token']) errors.push('Missing session binding')
       if (!req.url().startsWith(base + '/api/v1/')) errors.push('Unexpected destination')
       calls.push(req.method() + ' ' + new URL(req.url()).pathname.replace(/[0-9a-f-]{36}/g, ':id'))
     }
@@ -71,7 +78,9 @@ async function verify(
   const find = (t) => p.getByText(t, { exact: false }).first().waitFor()
   const click = (name) => p.getByRole('button', { name }).click()
   const login = async (key) => {
-    await p.fill('#merchant', key)
+    const index = [a, b, c].indexOf(key)
+    await p.fill('#merchant', 'qa-' + Math.max(0, index))
+    await p.fill('#password', passwords[index] ?? key)
     await click('Open dashboard')
   }
   console.log(browser.version())
@@ -194,18 +203,29 @@ async function verify(
   await p.setViewportSize({ width: 1440, height: 900 })
   assert.equal(calls.length, 0)
   await p.goto(base + '/access')
+  await p.locator('#merchant').waitFor()
   await p.keyboard.press('Tab')
   assert.equal(await p.evaluate(() => document.activeElement.id), 'merchant')
   await login(randomBytes(32).toString('hex'))
-  await find('invalid or revoked')
+  await find('Invalid username or password')
   await login(a)
   await find('No wallets yet')
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 2)
+  const sessionCookies = await p.context().cookies()
+  assert.equal(sessionCookies.length, 1)
+  assert(sessionIds.has(sessionCookies[0].value))
+  assert.equal(await p.evaluate(async () => localStorage.length + sessionStorage.length +
+    (await indexedDB.databases()).length), 0)
+  assert(sessionCookies[0].httpOnly && sessionCookies[0].sameSite === 'Strict')
+  assert.equal(await p.evaluate(() => document.cookie.length), 0)
   await p.reload()
+  await find('No wallets yet')
+  await click('Log out')
+  await p.locator('#merchant').waitFor()
+  await p.goto(base + '/refunds', { waitUntil: 'domcontentloaded' })
   await p.waitForURL('**/access')
-  mark('Protected routes, preview, invalid key and reload passed')
+  mark('Protected routes, preview, invalid credentials, reload and logout passed')
   await p.setViewportSize({ width: 1440, height: 900 })
-  await p.goto(base + '/refunds')
   await login(a)
   await find('No wallets yet')
   const A = await create('INR')
@@ -535,7 +555,7 @@ async function verify(
 
   revoke(2)
   await nav('Wallets')
-  await find('invalid or revoked')
+  await find('expired or was revoked')
   assert.equal(responses.at(-1), 401)
   const storage = await p.evaluate(async () => [
     localStorage.length,
@@ -555,12 +575,13 @@ async function verify(
   assert.equal(new Set(calls).size, 16)
   assert.deepEqual(errors, [])
   assert.equal(issues.size, 0)
+  return [...sessionIds]
 }
 
 withStack(async (stack) => {
   const browser = await chromium.launch({ channel: process.argv.includes('msedge') ? 'msedge' : 'chrome' })
   try {
-    await verify(browser, stack)
+    return await verify(browser, stack)
   } finally {
     await browser.close()
   }

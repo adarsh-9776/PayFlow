@@ -12,9 +12,9 @@ tasks run in each JVM. Docker Compose and local Kubernetes are alternate ways to
 
 The browser loads compiled React assets from a separate non-root Nginx
 container. Vite supplies the equivalent same-origin development proxy.
-Nginx forwards only wallet and payment API routes (including nested resources)
-to `payment-service:8081`. It forwards the original request body, merchant
-key and operation key without parsing amounts or retrying writes. Compose
+Nginx forwards authentication, wallet and payment API routes (including nested resources)
+to `payment-service:8081`. It forwards the original request body, session cookie or API key, CSRF header
+and operation key without parsing amounts or retrying writes. Compose
 refreshes the upstream through Docker DNS. Kubernetes uses the stable
 Service IP across backend pod replacements. Actuator
 stays outside this route. Prometheus scrapes the Java service directly.
@@ -25,7 +25,7 @@ original immutable request. Browser authentication is limited to local demos.
 
 ```text
 Merchant client
-  -> Spring Security -> PostgreSQL key lookup
+  -> Spring Security -> Redis session + account check or PostgreSQL API key lookup
                      -> Redis merchant quota
   -> Controller -> Service -> JPA repositories -> PostgreSQL
                                               (business records, history, outbox)
@@ -93,6 +93,8 @@ Offset pagination and separate reads can observe different snapshots during conc
 - V8 indexes merchant ID followed by descending payment creation time and UUID.
   The previous merchant/key index supports idempotency but cannot supply that ordering.
   The wallet merchant/currency uniqueness index already supports its list order.
+- V9 stores browser accounts and rotates a revocation version on each account
+  update. It never creates credentials for existing merchants automatically.
 
 ## Merchant lists
 
@@ -108,25 +110,47 @@ READ COMMITTED isolation or request it explicitly for refunds and transfers.
 Separate page requests can still drift. Deep offsets and selective status
 filters can scan many rows. Measure before adding another index.
 
-## Browser security proposal
+## Browser authentication
 
-For a local demo, use the [temporary key and same-origin proxy](API.md#browser-integration-decisions).
-Use lossless decimal tokens and confirm the destination UUID manually. A proxy alone does
-not authenticate the user or verify the recipient.
+V9 maps one unique lowercase username to a merchant UUID. Operators provision
+accounts out of band. The database rejects reassignment of an account to a
+different merchant. API keys remain independent. The password encoding is
+PBKDF2-HMAC-SHA256, 600,000 iterations, a random 16-byte salt and a 32-byte
+derived key. The column stores lowercase hex of salt followed by derived key.
+Spring Security compares the derived value and also performs password work
+for unknown users. Redis limits valid-CSRF login attempts to 10 per normalized
+username and 60 per direct peer per minute. A shared proxy can exhaust the peer
+limit. Do not trust arbitrary forwarded IP headers. Add edge throttling before
+public use, including limits on unauthenticated session creation.
 
-**Public deployment requires approval.** Authenticate the user at a trusted same-origin
-server. Resolve authorized merchant membership server-side and isolate each session by
-user and active merchant. Generate a fresh opaque random session ID on login and merchant
-change. Store only its digest, identity, expiry and a restricted credential reference
-server-side. Retrieve the merchant key from protected storage for internal requests only.
-Strip browser-supplied API keys and never share a default merchant across users.
+Spring Session Data Redis stores session attributes and Spring Security CSRF
+state. The server invalidates the anonymous session on login and creates a
+fresh session containing merchant ID and account version. Each request checks
+the version and enabled flag in PostgreSQL and builds a request-scoped UUID
+principal. No merchant API key is needed in React. Login, logout and writes
+require an exact configured Origin. Reads of private resources also require
+the CSRF header to prevent an old tab displaying another session's records.
+The [API reference](API.md#browser-integration-decisions) describes the exchange.
 
-Use HTTPS and a host-only `__Host-` session cookie with Secure, HttpOnly, SameSite=Lax
-and Path=/. Enforce idle and absolute expiry server-side (proposed 15 minutes and 8 hours).
-Require a session-bound CSRF token and validate Origin for state changes, including logout.
-The current header-authenticated API's CSRF configuration is unsuitable for cookie sessions.
-Invalidate sessions on logout, revocation or expiry. Expire the cookie, clear browser state
-and prevent caching of private responses. No session endpoint or cookie handling exists yet.
+Session cookies are host-only, HttpOnly, SameSite=Strict and path /. The
+default Secure cookie uses the __Host- prefix. HTTP is allowed only for an
+explicit 127.0.0.1 development origin. The idle limit is 15 minutes.
+An eight-hour creation-time check prevents sliding renewal beyond that age.
+Logout invalidates the current session. Any account update rotates its
+version and invalidates prior logins on their next request. Redis loss can
+end sessions. Protect Redis from untrusted writes, isolate its network,
+configure authentication and TLS, and avoid eviction under load. Only
+instances sharing the same database, Redis namespace and browser origin
+can serve the same browser session. In-flight requests can still commit
+after logout. Concurrent logins can establish separate sessions. Logout
+invalidates only the current session. Rotate the account version to revoke
+all sessions. CSRF cannot defend against injected same-origin JavaScript.
+
+The local proxy shares its network-peer quota across clients. For HTTPS,
+restrict backend access to trusted proxies, remove untrusted forwarding
+headers at the edge and preserve the browser Origin, cookie and CSRF header.
+Public HTTPS and live Kubernetes verification of this authentication update
+are pending.
 
 ## Why an outbox?
 

@@ -4,7 +4,7 @@ React, React Router, Vite, Tailwind CSS, Lucide React, Recharts and Axios power
 a merchant workspace for simulated payments. Use a modern browser with
 JSON reviver source support, JSON.rawJSON and BigInt. Node 22.19 and npm 10.9
 were used for verification. The access page checks for exact numeric tokens,
-BigInt, JSON.rawJSON, crypto.randomUUID and AbortSignal.any before accepting a key. If the check fails, update the
+BigInt, JSON.rawJSON, crypto.randomUUID and AbortSignal.any before login. If the check fails, update the
 browser or use the sample preview.
 
 ## Run locally
@@ -24,7 +24,7 @@ regressions, `npm run lint` for ESLint and `npm run build` to generate `dist/`.
 ## Production build on localhost
 
 From the repository root, follow the [Compose credential setup](../README.md#setup-and-lifecycle)
-first. Use disposable merchant keys. All money movements are simulated.
+first. Use a provisioned test account. All money movements are simulated.
 
 ```powershell
 $stack = @('-f','compose.yaml','-f','compose.stack.yaml','--profile','monitoring')
@@ -57,8 +57,8 @@ With Python 3.11+, Node, installed Chrome and Docker Desktop, run from the root:
 
 ```powershell
 npm --prefix frontend ci
-docker build -t payflow-payment:phase27 .
-docker build -t payflow-frontend:phase27 frontend
+docker build -t payflow-payment:phase31 .
+docker build -t payflow-frontend:phase31 frontend
 python -B scripts/frontend_smoke.py
 ```
 
@@ -76,9 +76,8 @@ machines. Check available physical memory and commit headroom between runs.
 ### Before public deployment
 
 - Configure HTTPS and keep internal infrastructure and management routes private.
-- Replace JavaScript-held merchant keys with server-side credential handling,
-  isolated expiring sessions, logout invalidation and Secure, HttpOnly, SameSite cookies.
-- Add CSRF protection for state changes, secret rotation and managed secret storage.
+- Keep the default Secure, HttpOnly, SameSite cookie and set the exact HTTPS origin.
+- Retain CSRF checks, secret rotation and managed secret storage.
 - Review image digests and vulnerabilities, backups, availability and access controls.
 
 ## Browser verification
@@ -125,21 +124,21 @@ removal. Automated checks cannot establish WCAG conformance. Test screen
 readers, browser zoom, touch devices and additional engines separately.
 Chrome and Edge share Chromium. Firefox, WebKit, physical devices and manual
 screen-reader use remain unverified. Missing exact JSON support blocks live access.
-Public deployment still requires protected server-side sessions, CSRF
-protection, HTTPS and a configured same-origin API reverse proxy.
+Public deployment requires HTTPS, trusted routing and an operational security review.
 
 - **Preview** — Select Explore sample data or visit `/preview/dashboard`.
   The sample payments, wallets, refunds, transfers, transactions and settings
   pages need no backend. They cannot sign you in or change financial records.
 - **Live local demo** — Start the [backend](../README.md#run-the-complete-stack-in-docker)
-  and [provision a disposable merchant key](../README.md#merchant-authentication)
+  and [provision a merchant login](../README.md#browser-accounts)
   in an isolated demo environment. Use only a trusted local backend.
   Vite forwards `/api/v1/` to http://127.0.0.1:8081. To select another local
   instance set PAYFLOW_API_TARGET to an origin such as `http://127.0.0.1:18081`
   before starting Vite. Other hosts, paths and URL credentials are rejected.
   Never put credentials in that address or in frontend environment variables.
-- Enter the 64-character lowercase hexadecimal key. A successful wallet listing
-  opens `/dashboard`, even for an empty account. The client then requests payments.
+- Set PAYFLOW_BROWSER_ORIGIN=http://127.0.0.1:5173 on the backend for Vite.
+  Sign in with the provisioned username and password. The browser restores
+  a valid session on reload, including empty accounts.
   `/settings` explains session behaviour. Live operations use simulated money only.
   Log out to switch merchants or return to the sample workspace.
 
@@ -226,18 +225,18 @@ dates. Status counts and per-currency refunds cover only loaded payments.
 Wallet and payment reads are separate snapshots and may change between calls.
 There is no background polling or fallback to sample data.
 
-The key is sent in X-API-Key on same-origin wallet and payment requests. It stays in React
-memory and the input clears on submission. Logout cancels outstanding requests
-and clears session data. Reload requires re-entry. Logout does not revoke keys.
-A 401 clears the session when received. Revocation is detected on the next request.
-A 429 pauses requests in this tab for Retry-After
+Spring Session stores the session in Redis. The host-only HttpOnly cookie
+travels automatically. React clears the password input on submit and retains
+only a masked CSRF token in memory. The application writes no credentials to
+browser storage. Browser password managers are user-controlled. Logout cancels
+outstanding requests and invalidates the session. A rejected or expired session
+clears private views on the next request. Other tabs with stale CSRF tokens
+must reload. A 429 pauses requests in this tab for Retry-After
 seconds. Redis outages (503), other server errors and network failures display
 safe messages. Each request times out after ten seconds. Retry manually.
 
-Local demonstration only. Browser scripts, extensions and developer tools can
-see keys. Decline password saving. Do not use production keys. Public deployment
-requires an approved [server-side session design](../docs/ARCHITECTURE.md#browser-security-proposal),
-TLS and a trusted same-origin proxy. Static hosting also requires SPA route fallback.
+Use disposable credentials locally. See [browser authentication](../docs/ARCHITECTURE.md#browser-authentication)
+for session limits and deployment risks. A static file host alone cannot serve the API.
 
 ## Source guide
 

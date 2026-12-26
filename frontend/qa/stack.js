@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { createHash, pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createServer } from 'vite'
@@ -28,7 +28,8 @@ export async function withStack(run) {
   const redisPassword = secret()
   const monitoringToken = secret()
   const merchants = [secret(), secret(), secret()]
-  const secrets = [...merchants, dbPassword, redisPassword, monitoringToken]
+  const passwords = merchants.map(secret)
+  const secrets = [...passwords, ...merchants, dbPassword, redisPassword, monitoringToken]
   const exposed = (text) => secrets.some((value) => text.includes(value))
   let java, vite
   let log = ''
@@ -52,23 +53,16 @@ export async function withStack(run) {
   }
 
   function sql(query) {
-    return docker(
-      'exec',
-      postgres,
-      'psql',
-      '-U',
-      stack ? 'smoke' : 'postgres',
-      '-d',
-      'payment_service',
-      '-v',
-      'ON_ERROR_STOP=1',
-      '-Atc',
-      query,
-    ).replaceAll('\r', '')
+    const user = stack ? 'smoke' : 'postgres'
+    const result = spawnSync('docker', [
+      'exec', '-i', postgres, 'psql', '-XqAt', '-U', user, '-d', 'payment_service', '-v', 'ON_ERROR_STOP=1',
+    ], { input: query, encoding: 'utf8', timeout: 10000, windowsHide: true })
+    if (result.status !== 0) throw new Error('Isolated database operation failed.')
+    return result.stdout.trim().replaceAll('\r', '')
   }
 
   function revoke(index) {
-    sql("DELETE FROM merchant_api_keys WHERE key_hash='" + digest(index) + "'")
+    sql("UPDATE merchant_accounts SET enabled=false WHERE username='qa-" + index + "'")
   }
 
   function digest(index) {
@@ -152,6 +146,7 @@ export async function withStack(run) {
       env: {
         ...env,
         SERVER_PORT: '0',
+        PAYFLOW_BROWSER_ORIGIN: 'http://127.0.0.1:15173',
         SERVER_ADDRESS: '127.0.0.1',
         SPRING_CONFIG_LOCATION: 'classpath:/application.properties',
         PAYFLOW_DB_PORT: dbPort,
@@ -183,7 +178,7 @@ export async function withStack(run) {
       return response.ok
     }, 'application health')
     process.env.PAYFLOW_API_TARGET = target
-    vite = await createServer({ logLevel: 'silent', server: { port: 0 } })
+    vite = await createServer({ logLevel: 'silent', server: { port: 15173 } })
     assert.equal(vite.config.server.proxy['/api/v1/'].target, target)
     await vite.listen()
     return 'http://127.0.0.1:' + vite.httpServer.address().port
@@ -192,7 +187,9 @@ export async function withStack(run) {
   try {
     if (stack) {
       assert.match(stack.project, /^pf114-[a-f0-9]{12}$/)
-      for (const [service, container] of Object.entries({ postgres, redis, frontend: stack.frontend })) {
+      for (const [service, container] of Object.entries({
+        postgres, redis, frontend: stack.frontend, 'payment-service': stack['payment-service'],
+      })) {
         assert.match(container, /^[a-f0-9]{12,64}$/)
         assert.equal(docker('ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=' + stack.project,
           '--filter', 'label=com.docker.compose.service=' + service), container)
@@ -203,6 +200,12 @@ export async function withStack(run) {
     const origin = stack ? 'http://127.0.0.1:28080' : await startLocal()
     const ids = merchants.map(() => randomUUID())
     ids.forEach((id, i) => sql("INSERT INTO merchant_api_keys VALUES ('" + id + "','" + digest(i) + "')"))
+    ids.forEach((id, i) => {
+      const salt = randomBytes(16)
+      const hash = salt.toString('hex') + pbkdf2Sync(passwords[i], salt, 600000, 32, 'sha256').toString('hex')
+      sql("INSERT INTO merchant_accounts(merchant_id,username,password_hash) VALUES ('" +
+        id + "','qa-" + i + "','" + hash + "')")
+    })
     const pauseRedis = (paused) => docker(paused ? 'pause' : 'unpause', redis)
     const exhaustQuota = () =>
       docker(
@@ -212,8 +215,15 @@ export async function withStack(run) {
         '-c',
         'REDISCLI_AUTH="${REDISCLI_AUTH:-$REDIS_PASSWORD}" redis-cli set payflow:rate:v1:' + ids[0] + ' 150 EX 4',
       )
-    await run({ origin, merchants, sql, revoke, exposed, pauseRedis, exhaustQuota })
-    if (stack) assert(!exposed(docker('logs', stack.frontend)), 'Credential in frontend logs')
+    const cookies = await run({ origin, merchants, passwords, sql, revoke, exposed, pauseRedis, exhaustQuota })
+    for (const cookie of cookies || []) secrets.push(cookie, Buffer.from(cookie, 'base64').toString())
+    if (stack) {
+      for (const container of [stack.frontend, stack['payment-service']]) {
+        const output = spawnSync('docker', ['logs', container], { encoding: 'utf8', timeout: 10000 })
+        assert.equal(output.status, 0)
+        assert(!exposed(output.stdout + output.stderr), 'Credential appeared in container logs')
+      }
+    }
     assert(!exposed(log), 'Credential appeared in server output')
   } finally {
     try {

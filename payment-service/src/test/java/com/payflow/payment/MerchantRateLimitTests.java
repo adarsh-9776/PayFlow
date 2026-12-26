@@ -118,6 +118,16 @@ class MerchantRateLimitTests {
     }
 
     @Test
+    void defaultBrowserCookieIsSecureAndHostOnly() throws Exception {
+        var response = send("/api/v1/auth/session", null, null);
+        assertThat(response.statusCode()).isEqualTo(200);
+        var cookie = response.headers().firstValue("Set-Cookie").orElseThrow();
+        assertThat(cookie.startsWith("__Host-PAYFLOW=") && cookie.contains("Secure")
+                && cookie.contains("HttpOnly") && cookie.contains("Path=/")
+                && cookie.contains("SameSite=Strict") && !cookie.contains("Domain=")).isTrue();
+    }
+
+    @Test
     void bothMerchantListsConsumeTheSharedRedisQuota() throws Exception {
         assertThat(send("/api/v1/wallets", merchant.key, null).statusCode()).isEqualTo(200);
         assertThat(send("/api/v1/payments", merchant.key, null).statusCode()).isEqualTo(200);

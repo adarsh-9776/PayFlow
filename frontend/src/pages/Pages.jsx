@@ -79,8 +79,8 @@ export function NotFound() {
 export function SessionInfo() {
   return <section className="card p-6">
     <h1>Settings</h1>
-    <p className="mt-4">Local merchant session · Simulation mode</p>
-    <p>Reload or log out to clear this session. Logout does not revoke the server key.</p>
+    <p className="mt-4">Merchant session · Simulation mode</p>
+    <p>Sessions expire after 15 minutes of inactivity or eight hours. Log out before leaving this browser.</p>
     <p>All ledger operations are simulated. Confirm destination wallet IDs independently.</p>
   </section>
 }

@@ -26,7 +26,8 @@ final class MerchantRateLimitFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         var authentication = SecurityContextHolder.getContext().getAuthentication();
-        if ("/actuator/health".equals(request.getServletPath())) {
+        if ("/actuator/health".equals(request.getServletPath()) ||
+                request.getServletPath().startsWith("/api/v1/auth/")) {
             chain.doFilter(request, response);
             return;
         }

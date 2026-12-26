@@ -7,7 +7,7 @@ const api = axios.create({
   allowAbsoluteUrls: false,
   adapter: 'fetch',
   fetchOptions: { mode: 'same-origin', redirect: 'error', cache: 'no-store' },
-  withCredentials: false,
+  withCredentials: 'same-origin',
   timeout: 10000,
   responseType: 'text',
   transformResponse: [text => text],
@@ -16,7 +16,7 @@ const api = axios.create({
 
 const messages = {
   400: 'The request was invalid.',
-  401: 'The key is invalid or revoked. Enter a valid development key.',
+  401: 'Your session has expired or was revoked. Sign in again.',
   403: 'Access was denied.',
   404: 'The requested resource was not found.',
   409: 'The request conflicts with the current state.',
@@ -59,7 +59,27 @@ function validRow(row, resource, parentId) {
     ['NOT_REFUNDED', 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED'].includes(row.refundStatus)
 }
 
-export async function request(key, signal, options) {
+// Only these fixed same-origin routes can receive login data.
+export async function browserSession(action, csrf, credentials, signal) {
+  if (!['session', 'login', 'logout'].includes(action)) throw new Error('Invalid session action.')
+  try {
+    const response = await api.request({
+      url: 'auth/' + action, method: action === 'session' ? 'GET' : 'POST',
+      data: credentials, signal,
+      headers: action === 'session' ? {} : { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf },
+    })
+    if (action !== 'session') return
+    const state = JSON.parse(response.data)
+    if (typeof state.authenticated !== 'boolean' || !state.csrfToken) throw new Error()
+    return state
+  } catch (error) {
+    const failure = requestFailure(error.response)
+    if (action === 'login' && failure.status === 401) failure.message = 'Invalid username or password.'
+    throw failure
+  }
+}
+
+export async function request(csrf, signal, options) {
   const { resource, id, entryId, action, body, token, page = 0, status } = options
   const nested = Object.hasOwn(parents, resource)
   const write = Boolean(action || body)
@@ -72,7 +92,7 @@ export async function request(key, signal, options) {
   }
   const path = nested ? [parents[resource], id, resource, entryId] : [resource, id, action]
   const detailId = nested ? entryId : id
-  const headers = { 'X-API-Key': key }
+  const headers = { 'X-CSRF-TOKEN': csrf }
   if (body) headers['Content-Type'] = 'application/json'
   if (token) headers['Idempotency-Key'] = token
   let response
