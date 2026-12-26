@@ -1,0 +1,17 @@
+**
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!src/
+src/**
+!src/**/*.js
+!src/**/*.jsx
+!src/**/*.css
+!public/
+public/**
+!public/mark.svg
+!nginx.conf
+**/.env*
+**/*.log
+**/*.test.js

@@ -1,4 +1,26 @@
+configs:
+  payment_upstream:
+    file: ./frontend/compose-upstream.conf
+
 services:
+  frontend:
+    build: ./frontend
+    restart: "on-failure:3"
+    stop_grace_period: 20s
+    depends_on:
+      payment-service:
+        condition: service_healthy
+        restart: true
+    ports:
+      - "127.0.0.1:${PAYFLOW_FRONTEND_PORT:-8080}:8080"
+    read_only: true
+    configs:
+      - source: payment_upstream
+        target: /etc/nginx/payment-upstream.conf
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
   payment-service:
     build:
       context: .

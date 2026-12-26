@@ -22,7 +22,11 @@ async function verify(
   const calls = []
   const responses = []
   p.on('response', (res) => {
-    if (res.url().startsWith(base + '/api/v1/')) responses.push(res.status())
+    if (!res.url().startsWith(base + '/api/v1/')) return
+    responses.push(res.status())
+    if (res.status() === 429 && !(Number(res.headers()['retry-after']) > 0)) errors.push('Missing Retry-After')
+    if (process.argv.includes('--compose') && res.status() !== 500 &&
+        !res.headers()['cache-control']?.includes('no-store')) errors.push('Missing API cache policy')
   })
   p.on('request', (req) => {
     if (exposed(req.url())) errors.push('Credential in URL')
@@ -33,7 +37,8 @@ async function verify(
   })
   const issues = new Set()
   async function scan() {
-    if (!(await p.evaluate(() => Boolean(window.axe)))) await p.addScriptTag({ content: axe.source })
+    // Run the local test library in the automation context without relaxing the site's CSP.
+    if (!(await p.evaluate(() => Boolean(window.axe)))) await p.evaluate(axe.source)
     const failures = await p.evaluate(async () => {
       const result = await window.axe.run(document, {
         runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
@@ -553,7 +558,7 @@ async function verify(
 }
 
 withStack(async (stack) => {
-  const browser = await chromium.launch({ channel: process.argv[2] || 'chrome' })
+  const browser = await chromium.launch({ channel: process.argv.includes('msedge') ? 'msedge' : 'chrome' })
   try {
     await verify(browser, stack)
   } finally {

@@ -267,7 +267,7 @@ def main():
         compose("config", "--quiet")
         compose("build", "payment-service", timeout=900)
         try:
-            compose("up", "-d", timeout=180)
+            compose("up", "-d", "payment-service", "prometheus", "grafana", timeout=180)
             app = compose("ps", "-q", "payment-service")
 
             def health():
@@ -278,7 +278,7 @@ def main():
 
             print("Initial application health:", health(), flush=True)
             wait_for("Application health", lambda: health() == "healthy", 150)
-            compose("up", "-d", "--wait", "--wait-timeout", "90")
+            compose("up", "-d", "--wait", "--wait-timeout", "90", "payment-service", "prometheus", "grafana")
             print(compose("ps", "--format", "{{.Service}} {{.Health}} {{.Ports}}"), flush=True)
             exercise()
         except Exception:

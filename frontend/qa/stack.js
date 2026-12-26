@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createServer } from 'vite'
 
@@ -19,9 +19,10 @@ async function waitFor(check, description) {
 
 // Only containers started here are eligible for cleanup. All database data is temporary.
 export async function withStack(run) {
-  assert(existsSync(jar), 'Build the backend with the Maven Wrapper first.')
-  const postgres = 'pf-qa-' + randomUUID()
-  const redis = 'pf-qa-' + randomUUID()
+  // The isolated Compose launcher owns these containers and their cleanup.
+  const stack = process.argv.includes('--compose') ? JSON.parse(readFileSync(0, 'utf8')) : null
+  const postgres = stack?.postgres ?? 'pf-qa-' + randomUUID()
+  const redis = stack?.redis ?? 'pf-qa-' + randomUUID()
   const containers = []
   const dbPassword = secret()
   const redisPassword = secret()
@@ -56,7 +57,7 @@ export async function withStack(run) {
       postgres,
       'psql',
       '-U',
-      'postgres',
+      stack ? 'smoke' : 'postgres',
       '-d',
       'payment_service',
       '-v',
@@ -103,7 +104,8 @@ export async function withStack(run) {
     process.exit(1)
   }, 300000)
 
-  try {
+  async function startLocal() {
+    assert(existsSync(jar), 'Build the backend with the Maven Wrapper first.')
     const dbPort = start(
       postgres,
       5432,
@@ -180,14 +182,27 @@ export async function withStack(run) {
       const response = await fetch(target + '/actuator/health', { signal: AbortSignal.timeout(3000) })
       return response.ok
     }, 'application health')
-    const ids = merchants.map(() => randomUUID())
-    ids.forEach((id, i) => sql("INSERT INTO merchant_api_keys VALUES ('" + id + "','" + digest(i) + "')"))
-
     process.env.PAYFLOW_API_TARGET = target
     vite = await createServer({ logLevel: 'silent', server: { port: 0 } })
     assert.equal(vite.config.server.proxy['/api/v1/'].target, target)
     await vite.listen()
-    const origin = 'http://127.0.0.1:' + vite.httpServer.address().port
+    return 'http://127.0.0.1:' + vite.httpServer.address().port
+  }
+
+  try {
+    if (stack) {
+      assert.match(stack.project, /^pf114-[a-f0-9]{12}$/)
+      for (const [service, container] of Object.entries({ postgres, redis, frontend: stack.frontend })) {
+        assert.match(container, /^[a-f0-9]{12,64}$/)
+        assert.equal(docker('ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=' + stack.project,
+          '--filter', 'label=com.docker.compose.service=' + service), container)
+      }
+      assert.equal(docker('port', stack.frontend, '8080'), '127.0.0.1:28080')
+      assert.equal(sql('SELECT count(*) FROM merchant_api_keys'), '0')
+    }
+    const origin = stack ? 'http://127.0.0.1:28080' : await startLocal()
+    const ids = merchants.map(() => randomUUID())
+    ids.forEach((id, i) => sql("INSERT INTO merchant_api_keys VALUES ('" + id + "','" + digest(i) + "')"))
     const pauseRedis = (paused) => docker(paused ? 'pause' : 'unpause', redis)
     const exhaustQuota = () =>
       docker(
@@ -195,9 +210,10 @@ export async function withStack(run) {
         redis,
         'sh',
         '-c',
-        'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli set payflow:rate:v1:' + ids[0] + ' 150 EX 4',
+        'REDISCLI_AUTH="${REDISCLI_AUTH:-$REDIS_PASSWORD}" redis-cli set payflow:rate:v1:' + ids[0] + ' 150 EX 4',
       )
     await run({ origin, merchants, sql, revoke, exposed, pauseRedis, exhaustQuota })
+    if (stack) assert(!exposed(docker('logs', stack.frontend)), 'Credential in frontend logs')
     assert(!exposed(log), 'Credential appeared in server output')
   } finally {
     try {

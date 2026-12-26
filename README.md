@@ -57,7 +57,8 @@ remaining amount and inspect its refunds. Select a wallet to send simulated
 funds, inspect incoming and outgoing transfers or page through its ledger.
 Check the recipient wallet UUID independently. The application cannot
 verify recipient identity. There is no global refund or transaction feed.
-Docker and Kubernetes remain backend workflows.
+The [containerized workspace](frontend/README.md#production-build-on-localhost)
+serves the same simulated workflows through Nginx. Keep access local.
 
 **Frontend QA (Phase 2.6).** Run the Maven Wrapper verification first. Then
 run `npm ci`, `npm run lint`, `npm test`, `npm run build`, `npm audit` and
@@ -70,7 +71,7 @@ It runs locally, separately from backend CI.
 
 Use Docker Desktop with Linux containers, BuildKit and a recent Docker Compose
 plugin. The root compose.yaml retains the host-Java workflow. Add
-compose.stack.yaml for a containerized service and internal monitoring.
+compose.stack.yaml for the Java service, React production build and internal monitoring.
 Use the same files and project name for every lifecycle command. Stop the
 host JVM first to release 8081. The two workflows share the default development
 volumes. Use the smoke script below for a separate disposable workload.
@@ -79,6 +80,7 @@ volumes. Use the smoke script below for a separate disposable workload.
 
 | Service | Internal address | Default Windows loopback port |
 | --- | --- | --- |
+| React and Nginx | frontend:8080 | 8080 |
 | Payment API and Actuator | payment-service:8081 | 8081 |
 | PostgreSQL | postgres:5432 | 15432 |
 | Kafka | kafka:29092 | 19092 via the separate LOCAL listener |
@@ -116,11 +118,13 @@ $stack = @('-f','compose.yaml','-f','compose.stack.yaml','--profile','monitoring
 docker compose @stack config --quiet
 docker compose @stack up -d --build --wait --wait-timeout 240
 docker compose @stack ps
+curl.exe -I http://127.0.0.1:8080/access
 curl.exe -i http://127.0.0.1:8081/actuator/health
 docker compose @stack logs --tail 50 payment-service
 ```
 
-Port settings PAYFLOW_APP_PORT, PAYFLOW_DB_PORT, PAYFLOW_KAFKA_PORT,
+Open http://127.0.0.1:8080/access using a disposable local merchant key.
+Port settings PAYFLOW_FRONTEND_PORT, PAYFLOW_APP_PORT, PAYFLOW_DB_PORT, PAYFLOW_KAFKA_PORT,
 PAYFLOW_REDIS_PORT, PAYFLOW_PROMETHEUS_PORT and PAYFLOW_GRAFANA_PORT
 control host mappings. Internal ports remain fixed. Check the target in
 Prometheus and open the provisioned Grafana dashboard as described below.
@@ -1422,12 +1426,47 @@ kubectl @k get deployments,pvc
 Reapply the staged manifests to resume. Never delete the namespace, PVCs, cluster or storage
 as a shutdown shortcut. Doing so can permanently destroy financial records.
 
-## GitHub Actions CI (Phase 1.16)
+## Local Kubernetes frontend (Phase 2.7)
+
+Use the Docker Desktop Kind context and the existing PayFlow setup above.
+Use a current backend build for the listing endpoints and V8. Build the
+following images before starting the application. Import them into Kind
+without a registry. Keep Compose stopped during this stage.
+
+```powershell
+kubectl config current-context
+kubectl --context docker-desktop get nodes
+# Continue only on the local desktop-control-plane node.
+$k = @('--context','docker-desktop','-n','payflow')
+docker build -t payflow-payment:phase114 .
+docker build -t payflow-frontend:phase27 frontend
+python -c "import subprocess as s; p=s.Popen('docker image save payflow-payment:phase114 payflow-frontend:phase27'.split(),stdout=s.PIPE); s.run('docker exec -i desktop-control-plane ctr -n k8s.io images import -'.split(),stdin=p.stdout,check=True,timeout=150); assert p.wait()==0"
+# Start the backend using the staged instructions above, then run:
+kubectl @k rollout status deploy/payment-service --timeout=240s
+kubectl @k apply -f k8s/frontend.yaml
+kubectl @k rollout status deploy/frontend --timeout=120s
+kubectl @k port-forward --address 127.0.0.1 svc/frontend 8080:8080
+# Stop forwarding with Ctrl+C. Stop the frontend before the backend.
+kubectl @k scale deployment frontend --replicas=0
+```
+
+The frontend uses an internal ClusterIP, a read-only root and a writable
+temporary directory. Readiness checks the HTML file and liveness checks Nginx.
+Neither guarantees backend availability. The local smoke check used an isolated
+namespace, temporary PostgreSQL storage and Redis, with Kafka publishing disabled.
+It verified pod replacement, browser login and authenticated reads. The seven
+services were not run together in Kubernetes. In Compose, the financial
+browser workflow ran with Kafka before Prometheus and Grafana started.
+The baseline finished with INR 650.0000 and INR 150.0000, one payment,
+one refund, one transfer and five ledger entries. Lost responses and the
+failed refresh were injected in the browser after real backend writes.
+
+## GitHub Actions CI
 
 [PayFlow CI](.github/workflows/ci.yml) runs on pushes to `main`, pull requests targeting
 `main`, and manual dispatch. Each run uses a fresh GitHub-hosted Ubuntu 24.04 runner.
 A newer run cancels redundant work for the same event and ref. The single job limits the
-workflow to 35 minutes, with 18 minutes for Maven and 12 for the image build.
+workflow to 45 minutes, with 18 minutes for Maven and 12 for the backend image build.
 
 ### Quality gates
 
@@ -1447,11 +1486,15 @@ workflow to 35 minutes, with 18 minutes for Maven and 12 for the image build.
    for seven days. An early build failure can leave a summary listing missing suites. Cancellation or runner
    loss can prevent upload. Raw reports, JVM properties, logs and environment files stay out
    of the artifact.
-4. Validate both Compose models with `.env.example`. Check the Kubernetes YAML against
+4. Set up Node 24.16.0 with npm download caching, run a clean install,
+   lint, test, build and audit. Validate both Compose models with `.env.example`. Check the Kubernetes YAML against
    Kubernetes 1.36.0 schemas with checksum-verified kubeconform. Parse dashboard JSON and
    use the pinned Prometheus image to check all three scrape configurations, rules and rule
    tests. These static checks do not deploy resources, authenticate live targets or render panels.
-5. After successful checks, Buildx builds the multi-stage Dockerfile from the workspace.
+5. Buildx builds both images with separate caches. Validate Nginx with
+   a temporary hostname mapping and check the frontend UID and built HTML.
+   Browser integration remains a local gate. Hosted execution needs Chrome,
+   compatible Docker networking, Python and the two QA image tags.
    The Docker allowlist excludes local JARs and credentials. BuildKit reuses layers through
    the GitHub Actions cache. The build stage packages production sources after the full
    Maven gate. The job loads the image locally and checks Java 21, UID/GID 10001, the Java

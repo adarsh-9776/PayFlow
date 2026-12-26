@@ -21,6 +21,66 @@ Open http://127.0.0.1:5173/access. Stop with Ctrl+C. Run `npm test` for decimal
 regressions, `npm run lint` for ESLint and `npm run build` to generate `dist/`.
 `npm run preview` serves static assets without the API proxy.
 
+## Production build on localhost
+
+From the repository root, follow the [Compose credential setup](../README.md#setup-and-lifecycle)
+first. Use disposable merchant keys. All money movements are simulated.
+
+```powershell
+$stack = @('-f','compose.yaml','-f','compose.stack.yaml','--profile','monitoring')
+docker compose @stack config --quiet
+docker compose @stack up -d --build --wait --wait-timeout 240
+docker compose @stack ps
+# Open http://127.0.0.1:8080/access
+docker compose @stack stop
+```
+
+Use `PAYFLOW_FRONTEND_PORT` to change the loopback port. The Node 24.16.0
+Alpine build uses `npm ci` and Vite. Only compiled assets enter the Nginx
+1.30.1 Alpine runtime under `/srv/payflow`. UID 101 serves port 8080.
+SIGQUIT drains requests before the 20-second stop deadline. Access logs
+are off. Asset filenames include hashes and can be cached for a year.
+HTML and API responses use no-store. Browser routes fall back to index.html.
+The proxy has a fixed destination, a two-second connect timeout and eight-second
+read and send timeouts. It never retries writes. A gateway error may follow
+a committed operation. Follow [recovery instructions](#confirmation-and-recovery).
+Compose mounts `compose-upstream.conf` read-only. Nginx refreshes the backend
+address through Docker DNS with a five-second cache. Brief 502 responses
+are possible during replacement. Kubernetes uses the image default and
+resolves the stable Service ClusterIP at startup. Restart the frontend if
+the Service itself is recreated with a new IP. Kubernetes instructions are
+[in the root guide](../README.md#local-kubernetes-frontend-phase-27).
+
+### Isolated production browser check
+
+With Python 3.11+, Node, installed Chrome and Docker Desktop, run from the root:
+
+```powershell
+npm --prefix frontend ci
+docker build -t payflow-payment:phase27 .
+docker build -t payflow-frontend:phase27 frontend
+python -B scripts/frontend_smoke.py
+```
+
+The launcher reserves loopback ports 28080, 28081, 25432, 26379, 29092,
+29090 and 23000. It generates credentials and a fresh Compose project,
+checks Nginx, runs the browser scenario below against the compiled UI,
+checks Kafka receipts and duplicate handling, then starts monitoring after
+Chrome closes. It verifies upstream failure and stops the project.
+The scenario creates additional transactions after the baseline assertions.
+Named QA volumes remain on disk. Never remove volumes containing needed data.
+If forcibly interrupted, inspect the printed project name and stop only its
+remaining services. Run Maven, Compose and Kubernetes separately on small
+machines. Check available physical memory and commit headroom between runs.
+
+### Before public deployment
+
+- Configure HTTPS and keep internal infrastructure and management routes private.
+- Replace JavaScript-held merchant keys with server-side credential handling,
+  isolated expiring sessions, logout invalidation and Secure, HttpOnly, SameSite cookies.
+- Add CSRF protection for state changes, secret rotation and managed secret storage.
+- Review image digests and vulnerabilities, backups, availability and access controls.
+
 ## Browser verification
 
 Use Java 21, Docker with Linux containers, Node 22.19 or compatible, and

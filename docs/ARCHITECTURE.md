@@ -1,4 +1,4 @@
-# PayFlow backend architecture
+# PayFlow architecture
 
 PayFlow simulates merchant payments. The central problem is keeping money, history and
 events consistent across retries, concurrent requests and infrastructure outages. It
@@ -9,6 +9,19 @@ does not charge cards, hold deposits or settle real funds.
 There is one deployable Java application, `payment-service`. Multiple replicas can share
 the same data stores and Kafka group. The HTTP service, publisher, consumer and monitoring
 tasks run in each JVM. Docker Compose and local Kubernetes are alternate ways to run it.
+
+The browser loads compiled React assets from a separate non-root Nginx
+container. Vite supplies the equivalent same-origin development proxy.
+Nginx forwards only wallet and payment API routes (including nested resources)
+to `payment-service:8081`. It forwards the original request body, merchant
+key and operation key without parsing amounts or retrying writes. Compose
+refreshes the upstream through Docker DNS. Kubernetes uses the stable
+Service IP across backend pod replacements. Actuator
+stays outside this route. Prometheus scrapes the Java service directly.
+Redis quotas, PostgreSQL transactions and Kafka events remain backend concerns.
+An upstream timeout leaves the financial outcome uncertain. Reconcile payment
+processing by reading its status and replay keyed operations only with the
+original immutable request. Browser authentication is limited to local demos.
 
 ```text
 Merchant client
