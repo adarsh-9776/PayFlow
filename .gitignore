@@ -27,6 +27,21 @@ application-local.yaml
 *.p12
 *.jks
 *.key
+*.pem
+*.pfx
+.ssh/
+id_rsa
+id_dsa
+id_ecdsa
+id_ecdsa_sk
+id_ed25519
+id_ed25519_sk
+.npmrc
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
 
 # Operating system metadata
 .DS_Store
