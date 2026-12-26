@@ -21,6 +21,53 @@ Open http://127.0.0.1:5173/access. Stop with Ctrl+C. Run `npm test` for decimal
 regressions, `npm run lint` for ESLint and `npm run build` to generate `dist/`.
 `npm run preview` serves static assets without the API proxy.
 
+## Browser verification
+
+Use Java 21, Docker with Linux containers, Node 22.19 or compatible, and
+installed Chrome or Edge. Stop any local Vite server first. From the root
+in PowerShell, run these steps sequentially:
+
+```powershell
+.\mvnw.cmd clean verify
+cd frontend
+npm ci
+npm run lint
+npm test
+npm run build
+npm audit
+npm run test:browser
+# Optional second run with installed Edge
+npm run test:browser -- msedge
+```
+
+The Maven suite uses Testcontainers. The browser run uses the resulting JAR
+and starts its own loopback Vite proxy, Spring Boot process, PostgreSQL 17.12
+and Redis 8.2.3 with temporary storage and random credentials. No development
+key or database setup is needed. Kafka publication is disabled for this run.
+The script stops its processes and containers on normal completion or test
+failure. A five-minute watchdog and handled interrupts trigger best-effort
+cleanup with a nonzero exit code. After a forced interruption, inspect Docker for leftover `pf-qa-`
+containers before starting another run.
+
+Playwright Core drives an installed browser. The scenario checks access,
+session changes, all 16 routes, pagination, validation and cooldowns.
+After funding A with INR 1000, processing 250, refunding 50 and transferring
+150 to B, it checks balances of 650 and 150 and all five ledger rows before
+further tests. Browser interception drops real write responses, delays a
+transfer response across logout and injects a failed refresh. These are
+controlled faults. Redis interruption and quota checks use the isolated
+Redis instance. A cancellation cannot undo a committed write.
+
+The suite checks selected layouts at 320, 390, 768, 1280 and 1440 CSS pixels,
+keyboard focus, reduced-motion mode and selected WCAG rules with axe-core.
+Form boundaries use darker borders and dialog cleanup restores focus before
+removal. Automated checks cannot establish WCAG conformance. Test screen
+readers, browser zoom, touch devices and additional engines separately.
+Chrome and Edge share Chromium. Firefox, WebKit, physical devices and manual
+screen-reader use remain unverified. Missing exact JSON support blocks live access.
+Public deployment still requires protected server-side sessions, CSRF
+protection, HTTPS and a configured same-origin API reverse proxy.
+
 - **Preview** — Select Explore sample data or visit `/preview/dashboard`.
   The sample payments, wallets, refunds, transfers, transactions and settings
   pages need no backend. They cannot sign you in or change financial records.

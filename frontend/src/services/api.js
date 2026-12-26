@@ -30,6 +30,14 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const parents = { refunds: 'payments', transfers: 'wallets', transactions: 'wallets' }
 
+export function requestFailure(response) {
+  const status = response?.status
+  const seconds = Number(response?.headers?.['retry-after'])
+  const wait = status === 429 ? (Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 60) : 0
+  const message = messages[status] || 'Cannot reach the API. Check the connection and backend.'
+  return Object.assign(new Error(message), { status, wait })
+}
+
 function validRow(row, resource, parentId) {
   if (!uuid.test(row?.id) || typeof row.createdAt !== 'string' || !Number.isFinite(Date.parse(row.createdAt))) return false
   if (resource === 'transactions') {
@@ -74,10 +82,7 @@ export async function request(key, signal, options) {
       params: write || detailId ? undefined : { page, size: 20, status: status || undefined },
     })
   } catch (error) {
-    const status = error.response?.status
-    const seconds = Number(error.response?.headers['retry-after'])
-    const wait = status === 429 ? (Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 60) : 0
-    throw Object.assign(new Error(messages[status] || 'Cannot reach the API. Check the connection and backend.'), { status, wait })
+    throw requestFailure(error.response)
   }
 
   try {

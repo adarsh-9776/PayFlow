@@ -59,6 +59,13 @@ Check the recipient wallet UUID independently. The application cannot
 verify recipient identity. There is no global refund or transaction feed.
 Docker and Kubernetes remain backend workflows.
 
+**Frontend QA (Phase 2.6).** Run the Maven Wrapper verification first. Then
+run `npm ci`, `npm run lint`, `npm test`, `npm run build`, `npm audit` and
+`npm run test:browser` from `frontend/`. The [browser guide](frontend/README.md#browser-verification)
+describes the disposable database, Redis, browser requirements and test boundaries.
+The browser suite compares simulated financial outcomes with PostgreSQL records.
+It runs locally, separately from backend CI.
+
 ## Run the complete stack in Docker
 
 Use Docker Desktop with Linux containers, BuildKit and a recent Docker Compose

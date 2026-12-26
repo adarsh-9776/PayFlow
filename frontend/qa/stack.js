@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createServer } from 'vite'
+
+const secret = () => randomBytes(32).toString('hex')
+const jar = '../payment-service/target/payment-service-0.0.1-SNAPSHOT.jar'
+
+async function waitFor(check, description) {
+  const deadline = Date.now() + 60000
+  while (Date.now() < deadline) {
+    if (await check()) return
+    await delay(500)
+  }
+  throw new Error('Timeout waiting for ' + description)
+}
+
+// Only containers started here are eligible for cleanup. All database data is temporary.
+export async function withStack(run) {
+  assert(existsSync(jar), 'Build the backend with the Maven Wrapper first.')
+  const postgres = 'pf-qa-' + randomUUID()
+  const redis = 'pf-qa-' + randomUUID()
+  const containers = []
+  const dbPassword = secret()
+  const redisPassword = secret()
+  const monitoringToken = secret()
+  const merchants = [secret(), secret(), secret()]
+  const secrets = [...merchants, dbPassword, redisPassword, monitoringToken]
+  const exposed = (text) => secrets.some((value) => text.includes(value))
+  let java, vite
+  let log = ''
+
+  function docker(...args) {
+    return execFileSync('docker', args, {
+      timeout: args[0] === 'run' ? 60000 : 10000,
+      encoding: 'utf8',
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, POSTGRES_PASSWORD: dbPassword, REDIS_PASSWORD: redisPassword },
+    }).trim()
+  }
+
+  function start(name, port, memory, ...args) {
+    docker('run', '--rm', '-d', '--name', name, '--memory', memory, '-p', '127.0.0.1::' + port, ...args)
+    containers.push(name)
+    const address = docker('port', name, String(port))
+    assert.match(address, /^127\.0\.0\.1:\d+$/)
+    return address.split(':')[1]
+  }
+
+  function sql(query) {
+    return docker(
+      'exec',
+      postgres,
+      'psql',
+      '-U',
+      'postgres',
+      '-d',
+      'payment_service',
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-Atc',
+      query,
+    ).replaceAll('\r', '')
+  }
+
+  function revoke(index) {
+    sql("DELETE FROM merchant_api_keys WHERE key_hash='" + digest(index) + "'")
+  }
+
+  function digest(index) {
+    return createHash('sha256').update(merchants[index]).digest('hex')
+  }
+
+  // Exit handlers must be synchronous. Never stop resources selected by a shared prefix.
+  function stopServices() {
+    try {
+      if (java?.pid && java.exitCode === null && !java.killed) {
+        if (!java.kill()) process.exitCode = 1
+      }
+    } catch {
+      console.error('Check temporary Java process', java.pid)
+      process.exitCode = 1
+    }
+    for (const name of containers.splice(0).reverse()) {
+      try {
+        docker('stop', '-t', '5', name)
+      } catch {
+        console.error('Check temporary container', name)
+        process.exitCode = 1
+      }
+    }
+  }
+
+  const interrupt = () => process.exit(130)
+  process.once('SIGINT', interrupt)
+  process.once('SIGTERM', interrupt)
+  process.once('exit', stopServices)
+  const deadline = setTimeout(() => {
+    console.error('Browser verification exceeded five minutes.')
+    process.exit(1)
+  }, 300000)
+
+  try {
+    const dbPort = start(
+      postgres,
+      5432,
+      '200m',
+      '--tmpfs',
+      '/var/lib/postgresql/data',
+      '-e',
+      'POSTGRES_PASSWORD',
+      '-e',
+      'POSTGRES_DB=payment_service',
+      'postgres:17.12',
+      '-c',
+      'shared_buffers=24MB',
+    )
+    const redisPort = start(
+      redis,
+      6379,
+      '64m',
+      '--tmpfs',
+      '/data',
+      '-e',
+      'REDIS_PASSWORD',
+      'redis:8.2.3-alpine',
+      'sh',
+      '-c',
+      'exec redis-server --requirepass "$REDIS_PASSWORD" --save ""',
+    )
+    await waitFor(() => {
+      try {
+        docker('exec', postgres, 'pg_isready', '-h', '127.0.0.1')
+        return true
+      } catch {
+        return false
+      }
+    }, 'temporary PostgreSQL')
+
+    // Do not inherit Spring overrides, user credentials or development service addresses.
+    const env = {}
+    for (const key of ['PATH', 'JAVA_HOME', 'SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE']) {
+      if (process.env[key]) env[key] = process.env[key]
+    }
+    java = spawn('java', ['-Xmx224m', '-XX:ActiveProcessorCount=2', '-jar', jar], {
+      windowsHide: true,
+      env: {
+        ...env,
+        SERVER_PORT: '0',
+        SERVER_ADDRESS: '127.0.0.1',
+        SPRING_CONFIG_LOCATION: 'classpath:/application.properties',
+        PAYFLOW_DB_PORT: dbPort,
+        PAYFLOW_DB_USER: 'postgres',
+        PAYFLOW_DB_PASSWORD: dbPassword,
+        PAYFLOW_REDIS_PORT: redisPort,
+        PAYFLOW_REDIS_PASSWORD: redisPassword,
+        PAYFLOW_MONITORING_TOKEN: monitoringToken,
+        PAYFLOW_EVENTS_ENABLED: 'false',
+        PAYFLOW_RATE_LIMIT: '150',
+        PAYFLOW_RATE_WINDOW_SECONDS: '60',
+      },
+    })
+    let failed = false
+    java.on('error', () => {
+      failed = true
+    })
+    for (const stream of [java.stdout, java.stderr])
+      stream.on('data', (chunk) => {
+        log += chunk
+      })
+    await waitFor(() => {
+      assert(!failed && java.exitCode === null, 'Temporary backend startup failed')
+      return /Tomcat started on port \d+/.test(log)
+    }, 'Java server')
+    const target = 'http://127.0.0.1:' + log.match(/Tomcat started on port (\d+)/)[1]
+    await waitFor(async () => {
+      const response = await fetch(target + '/actuator/health', { signal: AbortSignal.timeout(3000) })
+      return response.ok
+    }, 'application health')
+    const ids = merchants.map(() => randomUUID())
+    ids.forEach((id, i) => sql("INSERT INTO merchant_api_keys VALUES ('" + id + "','" + digest(i) + "')"))
+
+    process.env.PAYFLOW_API_TARGET = target
+    vite = await createServer({ logLevel: 'silent', server: { port: 0 } })
+    assert.equal(vite.config.server.proxy['/api/v1/'].target, target)
+    await vite.listen()
+    const origin = 'http://127.0.0.1:' + vite.httpServer.address().port
+    const pauseRedis = (paused) => docker(paused ? 'pause' : 'unpause', redis)
+    const exhaustQuota = () =>
+      docker(
+        'exec',
+        redis,
+        'sh',
+        '-c',
+        'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli set payflow:rate:v1:' + ids[0] + ' 150 EX 4',
+      )
+    await run({ origin, merchants, sql, revoke, exposed, pauseRedis, exhaustQuota })
+    assert(!exposed(log), 'Credential appeared in server output')
+  } finally {
+    try {
+      await vite?.close()
+    } finally {
+      clearTimeout(deadline)
+      process.off('SIGINT', interrupt)
+      process.off('SIGTERM', interrupt)
+      process.off('exit', stopServices)
+      stopServices()
+    }
+  }
+}

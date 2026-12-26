@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useRef, useState } from 'react'
+import { startTransition, useLayoutEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../context/Session'
 import { findWallet, submitOnce, uncertain } from '../utils/operation'
@@ -33,14 +33,14 @@ export default function Operation({ intent, close }) {
   const targetLabel = kind === 'transfer' ? 'Sender wallet'
     : kind === 'process' || kind === 'refund' ? 'Payment' : 'Wallet'
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const modal = dialog.current
     modal.showModal()
     modal.querySelector('h2').focus()
     return () => modal.close()
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!busy && !unknown) return
     function warn(event) {
       event.preventDefault()

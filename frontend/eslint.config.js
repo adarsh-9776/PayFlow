@@ -17,5 +17,5 @@ export default [
       'react-hooks/exhaustive-deps': 'error',
     },
   },
-  { files: ['*.config.js'], languageOptions: { globals: globals.node } },
+  { files: ['*.config.js', 'qa/*.js'], languageOptions: { globals: globals.node } },
 ]

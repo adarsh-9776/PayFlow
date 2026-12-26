@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "test": "node --test",
+    "test:browser": "node qa/browser.js",
     "lint": "eslint .",
     "preview": "vite preview"
   },
@@ -22,9 +23,11 @@
     "@eslint/js": "10.0.1",
     "@tailwindcss/vite": "4.3.5",
     "@vitejs/plugin-react": "6.4.0",
+    "axe-core": "4.14.1",
     "eslint": "10.17.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.15.1",
+    "playwright-core": "1.66.1",
     "tailwindcss": "4.3.5",
     "vite": "8.4.6"
   }
